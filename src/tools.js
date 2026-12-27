@@ -67,14 +67,28 @@ export function buildServer() {
     description: 'Execute un diagnostic predefini. Aucun shell libre ni argument arbitraire.',
     inputSchema: z.object({ diagnostic: z.enum(['memory', 'uptime', 'failed_services', 'processes', 'docker']) })
   }, async ({ diagnostic }) => safeTool('run_diagnostic', { diagnostic }, async () => {
+    // Via le helper root a commande fixe : pas d'acces au socket Docker
+    // pour le user du service (le groupe docker equivaut a root sur l'hote).
+    // Le helper n'est installe que par install.sh systemd (mode VPS) : en
+    // mode superviseur/sandbox il est absent, on retente alors sans sudo
+    // sur le CLI docker du meme utilisateur (aucune frontiere de privilege
+    // franchie), avec les memes arguments fixes que le helper.
+    if (diagnostic === 'docker') {
+      try {
+        return result(await runFixed('/usr/bin/sudo', ['-n', '/usr/local/sbin/nebula-mcp-docker'], { timeout: 15000 }));
+      } catch (primaryError) {
+        try {
+          return result(await runFixed('/usr/bin/docker', ['ps', '--no-trunc', '--format', '{{.Names}}\t{{.Status}}\t{{.Ports}}'], { timeout: 15000 }));
+        } catch {
+          throw new Error(`Diagnostic Docker indisponible dans cet environnement : helper /usr/local/sbin/nebula-mcp-docker absent (installe par install.sh systemd uniquement) et CLI docker inutilisable sans sudo. Detail helper : ${primaryError.message}`);
+        }
+      }
+    }
     const commands = {
       memory: ['/usr/bin/free', ['-h']],
       uptime: ['/usr/bin/uptime', []],
       failed_services: ['/usr/bin/systemctl', ['--failed', '--no-pager', '--no-legend']],
-      processes: ['/usr/bin/ps', ['-eo', 'pid,ppid,user,%cpu,%mem,comm', '--sort=-%cpu']],
-      // Via le helper root a commande fixe : pas d'acces au socket Docker
-      // pour le user du service (le groupe docker equivaut a root sur l'hote).
-      docker: ['/usr/bin/sudo', ['-n', '/usr/local/sbin/nebula-mcp-docker']]
+      processes: ['/usr/bin/ps', ['-eo', 'pid,ppid,user,%cpu,%mem,comm', '--sort=-%cpu']]
     };
     const [binary, args] = commands[diagnostic];
     return result(await runFixed(binary, args, { timeout: 15000 }));

@@ -31,6 +31,10 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- Diagnostic Docker en mode superviseur/sandbox : le helper root
+  `/usr/local/sbin/nebula-mcp-docker` n'existe qu'en installation systemd ;
+  repli sans sudo sur le CLI docker du même utilisateur (mêmes arguments
+  fixes), avec erreur explicite si Docker est réellement absent.
 - Derrière un proxy qui réécrit le Host (proxy de port sandbox type
   instabox : Host reçu `127.0.0.1:8787` au lieu du hostname public), le
   serveur accepte désormais l'hôte transmis (`X-Forwarded-Host` /
