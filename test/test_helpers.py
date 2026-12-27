@@ -64,6 +64,21 @@ class ApproveValidateTargetTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 approve.validate_target(str(self.root / name), must_exist=False)
 
+    def test_sensitive_segments_rejected(self):
+        # Parité avec hasBlockedSegment() côté JS survivant : segments exacts + gcloud.
+        for relative in ('secrets/token.txt', 'secrets', '.aws/credentials',
+                         '.config/gcloud/config.json'):
+            with self.subTest(relative=relative), self.assertRaises(SystemExit):
+                approve.validate_target(str(self.root / relative), must_exist=False)
+
+    def test_lookalike_segments_accepted(self):
+        backup_dir = self.root / 'secrets-backup'
+        backup_dir.mkdir()
+        target = backup_dir / 'file.txt'
+        self.assertEqual(approve.validate_target(str(target), must_exist=False), target)
+        pem_backup = self.root / 'cert.pem.backup'
+        self.assertEqual(approve.validate_target(str(pem_backup), must_exist=False), pem_backup)
+
     def test_outside_root_rejected(self):
         with self.assertRaises(SystemExit):
             approve.validate_target(str(self.outside / 'secret.txt'), must_exist=False)

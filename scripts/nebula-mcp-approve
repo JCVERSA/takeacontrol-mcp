@@ -19,9 +19,11 @@ BLOCKED = {'.env', '.env.local', '.env.production', '.npmrc', '.pypirc', 'id_rsa
 
 
 def is_sensitive_name(name):
-    # Parité avec isEnvFile() dans src/security.js : `.env.*`, `*.env`, `.envrc`.
+    # Parité avec isSensitivePath() dans src/security.js :
+    # noms bloqués, `.env.*`/`*.env`/`.envrc`, suffixes .pem/.key/.p12/.pfx.
     n = name.lower()
-    return n in BLOCKED or n == '.envrc' or n.startswith('.env.') or n.endswith('.env')
+    return (n in BLOCKED or n == '.envrc' or n.startswith('.env.') or n.endswith('.env')
+            or n.endswith(('.pem', '.key', '.p12', '.pfx')))
 
 
 def die(message, code=2):
@@ -46,9 +48,13 @@ def validate_target(raw, must_exist):
     if not p.is_absolute():
         die('le chemin doit etre absolu')
     lexical = pathlib.Path(os.path.abspath(p))
-    if is_sensitive_name(lexical.name) or lexical.suffix.lower() in {'.pem', '.key', '.p12', '.pfx'}:
+    if is_sensitive_name(lexical.name):
         die('chemin sensible refuse')
-    if any(part.lower() in {'.ssh', '.gnupg', '.aws', 'secrets'} for part in lexical.parts):
+    parts = [part.lower() for part in lexical.parts]
+    # Parité avec hasBlockedSegment() dans src/security.js, gcloud inclus.
+    if any(part in {'.ssh', '.gnupg', '.aws', 'secrets'} for part in parts) or \
+            any(parts[i] == '.config' and i + 1 < len(parts) and parts[i + 1] == 'gcloud'
+                for i in range(len(parts))):
         die('repertoire sensible refuse')
     allowed = roots()
     lexical_root = next((r for r in allowed if lexical == r or r in lexical.parents), None)

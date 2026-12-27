@@ -19,6 +19,16 @@ test('isSensitivePath rejects common secrets and allows ordinary source files', 
   assert.equal(isSensitivePath('/srv/app/src/index.js'), false);
 });
 
+test('isSensitivePath segment rules match the Python approve helper', () => {
+  assert.equal(isSensitivePath('/srv/app/secrets/token.txt'), true);
+  assert.equal(isSensitivePath('/srv/app/secrets'), true);
+  assert.equal(isSensitivePath('/srv/app/.aws/credentials'), true);
+  assert.equal(isSensitivePath('/home/x/.config/gcloud/config.json'), true);
+  assert.equal(isSensitivePath('/srv/app/secrets-backup/file.txt'), false);
+  assert.equal(isSensitivePath('/srv/.config/other/file.txt'), false);
+  assert.equal(isSensitivePath('/srv/app/cert.pem.backup'), false);
+});
+
 test('isSensitivePath blocks env-file variants but not look-alike source names', () => {
   assert.equal(isSensitivePath('/srv/app/.env.staging'), true);
   assert.equal(isSensitivePath('/srv/app/.env.example'), true);

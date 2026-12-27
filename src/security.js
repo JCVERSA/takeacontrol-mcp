@@ -7,7 +7,8 @@ const BLOCKED_NAMES = new Set([
   'credentials.json', 'service-account.json'
 ]);
 const BLOCKED_SUFFIXES = ['.pem', '.key', '.p12', '.pfx'];
-const BLOCKED_PARTS = ['/secrets/', '/.ssh/', '/.gnupg/', '/.aws/', '/.config/gcloud/'];
+// Segments de chemin exacts (parité avec validate_target dans scripts/nebula-mcp-approve).
+const BLOCKED_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', 'secrets']);
 
 export function isInside(root, candidate) {
   const rel = path.relative(root, candidate);
@@ -20,11 +21,18 @@ function isEnvFile(base) {
   return base === '.envrc' || base.startsWith('.env.') || base.endsWith('.env');
 }
 
+function hasBlockedSegment(normalized) {
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.some((part) => BLOCKED_SEGMENTS.has(part))) return true;
+  // Séquence `.config/gcloud` (credentials GCP), parité avec le helper Python.
+  return parts.some((part, i) => part === '.config' && parts[i + 1] === 'gcloud');
+}
+
 export function isSensitivePath(candidate) {
   const normalized = candidate.replaceAll('\\', '/').toLowerCase();
   const base = path.basename(normalized);
   return BLOCKED_NAMES.has(base) || isEnvFile(base) || BLOCKED_SUFFIXES.some((suffix) => base.endsWith(suffix)) ||
-    BLOCKED_PARTS.some((part) => normalized.includes(part));
+    hasBlockedSegment(normalized);
 }
 
 export async function getAllowedRoots() {
