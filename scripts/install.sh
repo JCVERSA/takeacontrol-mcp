@@ -46,6 +46,7 @@ step() { printf '\n\033[1;36m==> %s\033[0m\n' "$1"; }
 ok()   { printf '\033[1;32mOK\033[0m %s\n' "$1"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$1"; }
 fail() { printf '\033[1;31mERREUR:\033[0m %s\n' "$1" >&2; exit 1; }
+info() { printf '\033[1;36mℹ\033[0m %s\n' "$1"; }
 have_tty() {
   if [ -t 0 ] || [ -t 1 ]; then return 0; fi
   ( : < /dev/tty ) 2>/dev/null
