@@ -31,6 +31,12 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- `MCP_PUBLIC_HOST` est normalisé par le manager (une URL complète collée
+  comme `https://mon-hote/...` devient le hostname nu attendu par le
+  serveur) ; la fin de l'assistant `tcm env`, de `tcm install` et de
+  l'installateur one-line affiche l'URL MCP et la clé API ; en mode
+  conteneur, `MCP_HOST=0.0.0.0` par défaut (joignable via le proxy du
+  sandbox).
 - Les erreurs d'outils MCP sont signalees avec `isError` au lieu d'etre
   renvoyees comme un contenu normal ; les commandes en echec ne sont plus
   deguisees en sortie reussie.

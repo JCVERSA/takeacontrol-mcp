@@ -31,8 +31,11 @@ grep -Eq '^MCP_API_KEY=[0-9a-f]{64}$' "${APP}/.env" || fail "clé API générée
 [ -f "${APP}/data/allowed-paths" ] || fail "data/allowed-paths non créé"
 [ -f "${APP}/data/services.allow" ] || fail "data/services.allow non créé"
 [ -x "${HOME}/.local/bin/tcm" ] || [ -L "${HOME}/.local/bin/tcm" ] || fail "commande tcm non liée dans ~/.local/bin"
+grep -q '^MCP_HOST=0.0.0.0$' "${APP}/.env" || fail "MCP_HOST conteneur par défaut (0.0.0.0) non appliqué dans .env"
 
 echo "== tcm env set/get (masquage) =="
+bash ./manage.sh env set MCP_PUBLIC_HOST "https://MCP.Example.COM:443/mcp/" >/dev/null || fail "env set host (URL complète)"
+grep -q '^MCP_PUBLIC_HOST=mcp.example.com$' "${APP}/.env" || fail "normalisation de l'URL complète en hostname nu échouée"
 bash ./manage.sh env set MCP_PORT "${PORT}" >/dev/null || fail "env set MCP_PORT"
 bash ./manage.sh env set MCP_PUBLIC_HOST mcp.example.com >/dev/null || fail "env set MCP_PUBLIC_HOST"
 bash ./manage.sh env set MCP_HOST 127.0.0.1 >/dev/null || fail "env set MCP_HOST"
@@ -44,6 +47,7 @@ case "${MASKED}" in *"${KEY}"*) fail "la valeur masquée contient la clé compl�
 
 echo "== tcm start =="
 bash ./manage.sh start > "${TMP}/start.log" 2>&1 || { cat "${TMP}/start.log"; fail "tcm start a échoué"; }
+grep -q "URL MCP locale" "${TMP}/start.log" || fail "tcm start n'affiche pas l'URL MCP locale"
 CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${PORT}/health")"
 [ "${CODE}" = "200" ] || fail "health inattendu: ${CODE}"
 

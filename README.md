@@ -45,7 +45,9 @@ Prérequis non-root (conteneur utilisateur) : `git`, `curl`, Node.js ≥ 22 et P
 tcm env set MCP_PUBLIC_HOST mcp.ton-domaine.com
 ```
 
-L'installeur a généré une clé API aléatoire et l'a écrite dans la configuration (`.env` du clone en mode conteneur, `/etc/nebula-vps-mcp/.env` en mode systemd). Récupère-la — et seulement en local, jamais dans un chat ou un dépôt :
+Colle le hostname seul ou l'**URL complète** (`https://…`) : elle est normalisée automatiquement en hostname nu. En mode conteneur, l'assistant propose `MCP_HOST=0.0.0.0` (joignable via le proxy de port de ton sandbox).
+
+L'installeur a généré une clé API aléatoire et l'a écrite dans la configuration (`.env` du clone en mode conteneur, `/etc/nebula-vps-mcp/.env` en mode systemd). À la fin de l'assistant comme de l'installation, ton **URL MCP** et ta **clé** s'affichent dans le terminal — copie-les dans un gestionnaire de mots de passe, et seulement en local, jamais dans un chat ou un dépôt :
 
 ```
 tcm env get MCP_API_KEY --reveal
@@ -60,7 +62,7 @@ tcm start
 tcm doctor
 ```
 
-Le serveur écoute sur le port **8787** (endpoint `/mcp`, santé sur `/health`) : sur `127.0.0.1` en mode systemd, sur `0.0.0.0` dans le conteneur en mode superviseur (publication de port) — voir [Configuration](#configuration).
+Le serveur écoute sur le port **8787** (endpoint `/mcp`, santé sur `/health`) : sur `127.0.0.1` en mode systemd, sur `0.0.0.0` dans le conteneur en mode superviseur (publication de port) — voir [Configuration](#configuration). Au démarrage, `tcm start` affiche les URLs locale et publique prêtes à coller dans le connecteur Claude.
 
 ### 4. Publish with a Cloudflare Tunnel
 

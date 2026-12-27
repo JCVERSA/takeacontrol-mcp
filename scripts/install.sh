@@ -268,13 +268,43 @@ else
   info "Configure plus tard avec : tcm env"
 fi
 
+# Résumé avec les valeurs réelles configurées (URL + clé, une seule fois ici).
+ENV_DISP="${INSTALL_DIR}/.env"
+if [ -r /etc/nebula-vps-mcp/.env ]; then ENV_DISP="/etc/nebula-vps-mcp/.env"; fi
+disp_host=""; disp_port="8787"; disp_path="/mcp"; disp_key=""
+if [ -r "$ENV_DISP" ]; then
+  disp_host="$(sed -n 's/^MCP_PUBLIC_HOST=//p' "$ENV_DISP" | tail -n 1 | sed -E 's#^https?://##; s#/.*$##; s/:[0-9]+$//' | tr '[:upper:]' '[:lower:]')"
+  _p="$(sed -n 's/^MCP_PORT=//p' "$ENV_DISP" | tail -n 1)"
+  case "$_p" in ''|*[!0-9]*) ;; *) disp_port="$_p" ;; esac
+  _pp="$(sed -n 's/^MCP_PATH=//p' "$ENV_DISP" | tail -n 1)"
+  [ -n "$_pp" ] && disp_path="$_pp"
+  disp_key="$(sed -n 's/^MCP_API_KEY=//p' "$ENV_DISP" | tail -n 1)"
+fi
+if [ -n "$disp_host" ] && [ "$disp_host" != "mcp.example.com" ]; then
+  PUBLIC_LINE="URL MCP publique : https://${disp_host}${disp_path}"
+else
+  PUBLIC_LINE="URL MCP publique : (à définir d'abord — tcm env set MCP_PUBLIC_HOST <ton-hôte>)"
+fi
+LOCAL_LINE="URL MCP locale   : http://127.0.0.1:${disp_port}${disp_path}"
+if [ "${#disp_key}" -ge 40 ]; then
+  KEY_LINE="Clé API (copie-la maintenant, gestionnaire de mots de passe) : ${disp_key}"
+else
+  KEY_LINE="Clé API : tcm env get MCP_API_KEY --reveal"
+fi
+
 cat <<SUMMARY
 
-Installation terminée. Étapes restantes :
-  1. Configurer l'hôte public :   tcm env set MCP_PUBLIC_HOST mcp.ton-domaine.com
-  2. Vérifier l'installation :    tcm doctor
-  3. Démarrer :                   tcm start
-  4. Publier via Cloudflare Tunnel : route ${TCM_PUBLIC_HOST:-mcp.ton-domaine.com}
-     -> http://127.0.0.1:8787 (systemd) ou http://<hôte-du-conteneur>:8787 (superviseur)
-  5. Connecter Claude Web (Custom connector) avec la clé de tcm env get MCP_API_KEY --reveal
+Installation terminée.
+  ${PUBLIC_LINE}
+  ${LOCAL_LINE}
+  ${KEY_LINE}
+
+Étapes suivantes :
+  1. Si l'hôte public n'est pas encore réglé : tcm env set MCP_PUBLIC_HOST <ton-hôte>
+  2. Vérifier : tcm doctor
+  3. Démarrer : tcm start
+  4. Cloudflare Tunnel (si externe) : route <ton-hôte> -> http://127.0.0.1:${disp_port}
+     En conteneur/sandbox : utilise l'URL publique affichée ci-dessus.
+  5. Claude Web → Settings → Connectors → Add → Custom connector :
+     URL = ${PUBLIC_LINE##*: } · Auth API key, Authorization: Bearer, valeur = la clé ci-dessus
 SUMMARY

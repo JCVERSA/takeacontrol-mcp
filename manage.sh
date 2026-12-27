@@ -88,9 +88,16 @@ env_value() { # $1=clé $2=fichier
   v="$(grep -E "^$1=" "${file}" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
   printf '%s' "${v}" | tr -d '\r'
 }
+normalize_public_host() { # colle une URL complète -> hostname nu
+  local h="$1"
+  h="${h#https://}"; h="${h#http://}"
+  h="${h%%/*}"; h="${h%%:*}"
+  printf '%s' "${h}" | tr '[:upper:]' '[:lower:]' | tr -d ' \r\t'
+}
 set_env_var() { # $1=clé $2=valeur $3=fichier
   local key="$1" value="$2" file="${3:-$(eff_env_file)}" tmp
   case "${key}" in ''|[0-9]*|*[!A-Z0-9_]*) die "Nom de variable invalide: ${key}" ;; esac
+  if [ "${key}" = "MCP_PUBLIC_HOST" ]; then value="$(normalize_public_host "${value}")"; fi
   tmp="$(mktemp "$(dirname "${file}")/.env.tmp.XXXXXX")" || die "mktemp impossible dans $(dirname "${file}")"
   grep -v -E "^${key}=" "${file}" > "${tmp}" 2>/dev/null || true
   printf '%s=%s\n' "${key}" "${value}" >> "${tmp}"
@@ -123,7 +130,10 @@ ensure_local_env() {
     local key; key="$(generate_api_key)"
     [ -n "${key}" ] || die "Génération de la clé API impossible (openssl/node requis)"
     set_env_var MCP_API_KEY "${key}" "${LOCAL_ENV_FILE}"
-    info "Fichier ${LOCAL_ENV_FILE} créé avec une clé API générée."
+    # Conteneur/sandbox : 127.0.0.1 seul est souvent injoignable via le proxy
+    # de la plateforme (URL preview) — 0.0.0.0 dans le conteneur par défaut.
+    set_env_var MCP_HOST "0.0.0.0" "${LOCAL_ENV_FILE}"
+    info "Fichier ${LOCAL_ENV_FILE} créé avec une clé API générée (MCP_HOST=0.0.0.0, mode conteneur)."
     warn "Conserve la clé (tcm env get MCP_API_KEY --reveal) dans un gestionnaire de mots de passe."
     warn "MCP_PUBLIC_HOST vaut encore l'exemple par défaut — règle-le avec: tcm env"
   fi
@@ -332,13 +342,44 @@ cmd__supervise() {
 }
 
 # ---------------------------------------------------------------------------
+# Affichage prêt-à-coller : URL MCP (+ clé en fin de wizard/install)
+# ---------------------------------------------------------------------------
+print_mcp_urls() {
+  local file host port mpath
+  file="$(eff_env_file)"
+  host="$(normalize_public_host "$(env_value MCP_PUBLIC_HOST "${file}")")"
+  port="$(eff_port)"
+  mpath="$(env_value MCP_PATH "${file}")"; [ -n "${mpath}" ] || mpath="/mcp"
+  info "URL MCP locale   : http://127.0.0.1:${port}${mpath}"
+  if [ -n "${host}" ] && [ "${host}" != "mcp.example.com" ]; then
+    info "URL MCP publique : https://${host}${mpath}"
+  fi
+}
+print_ready_block() {
+  local file key
+  file="$(eff_env_file)"
+  echo
+  echo "${C_BOLD}${C_CYAN}═══ Prêt — tes accès ═══${C_RESET}"
+  print_mcp_urls
+  key="$(env_value MCP_API_KEY "${file}")"
+  if [ "${#key}" -ge 40 ]; then
+    echo "Clé API (copie-la maintenant, dans un gestionnaire de mots de passe) :"
+    echo "  ${key}"
+  else
+    warn "Clé API illisible dans ${file} — récupère-la avec: tcm env get MCP_API_KEY --reveal"
+  fi
+  echo "Connecteur Claude : Settings → Connectors → Add → Custom connector"
+  echo "  URL = l'URL MCP publique ci-dessus · Auth = API key, Authorization: Bearer"
+}
+
+# ---------------------------------------------------------------------------
 # Cycle de vie
 # ---------------------------------------------------------------------------
 cmd_start() {
   if [ "${MODE}" = "systemd" ]; then
     hdr "Démarrage du service ${SERVICE} (systemd)"
     maybe_root systemctl start "${SERVICE}.service"
-    if wait_health 30; then ok "Service en ligne (health sur :$(eff_port))."; else
+    if wait_health 30; then ok "Service en ligne (health sur :$(eff_port))."; print_mcp_urls; else
       ko "Le service ne répond pas sur :$(eff_port) — journal : tcm logs"; exit 1; fi
     return 0
   fi
@@ -358,6 +399,7 @@ cmd_start() {
   info "Superviseur lancé, logs: ${LOG_FILE} / ${WATCHDOG_LOG}"
   if wait_health 30; then
     ok "En ligne (health sur :$(eff_port)). PID superviseur: $(supervisor_pid) node: $(child_pid)"
+    print_mcp_urls
   else
     ko "Le serveur ne répond pas sur :$(eff_port) — dernières lignes du log :"
     tail -n 30 "${LOG_FILE}" 2>/dev/null | sed 's/^/    /'
@@ -505,6 +547,7 @@ cmd_install() {
   link_tcm_command
   ok "Commande tcm installée: ${BIN_DIR}/tcm"
   info "Ensuite: tcm env (configurer l'hôte public) puis tcm start, puis tcm doctor."
+  print_ready_block
 }
 
 # ---------------------------------------------------------------------------
@@ -625,10 +668,18 @@ cmd_env() {
       have_tty || die "Assistant interactif impossible sans terminal — utilise: tcm env set CLÉ VALEUR"
       if [ "${MODE}" = "supervisor" ]; then ensure_local_env; else [ -f "${file}" ] || die "Fichier ${file} absent — lance d'abord l'installation."; fi
       hdr "Configuration (${file})"
-      local key cur answer
+      local key cur answer suggested
       for key in MCP_PUBLIC_HOST MCP_PORT MCP_PATH MCP_HOST; do
         cur="$(env_value "${key}" "${file}")"
-        answer="$(prompt_line "${key}" "${cur}")"
+        suggested="${cur}"
+        # Conteneur/sandbox : 0.0.0.0 par défaut (joignable via le proxy de port).
+        if [ "${key}" = "MCP_HOST" ] && [ "${MODE}" = "supervisor" ] && { [ -z "${cur}" ] || [ "${cur}" = "127.0.0.1" ]; }; then
+          suggested="0.0.0.0"
+        fi
+        if [ "${key}" = "MCP_PUBLIC_HOST" ]; then
+          info "Colle le hostname seul, ou l'URL complète (https://…) : elle sera normalisée."
+        fi
+        answer="$(prompt_line "${key}" "${suggested}")"
         [ "${answer}" != "${cur}" ] && set_env_var "${key}" "${answer}" "${file}"
       done
       cur="$(env_value MCP_API_KEY "${file}")"
@@ -641,6 +692,7 @@ cmd_env() {
       esac
       ok "Configuration enregistrée dans ${file}."
       info "Applique avec: tcm restart"
+      print_ready_block
       ;;
     *) die "Usage: tcm env [list|get CLÉ [--reveal]|set CLÉ VALEUR|unset CLÉ]" ;;
   esac
@@ -660,7 +712,7 @@ cmd_doctor() {
     if [ "${#key}" -ge 40 ] && [ "${key}" != "REPLACE_WITH_A_LONG_RANDOM_SECRET" ]; then ok "Clé API configurée (${#key} car.)"; else ko "Clé API absente/trop courte dans ${file} — tcm env"; fails=$(( fails + 1 )); fi
     case "${host}" in
       mcp.example.com|'') warn "MCP_PUBLIC_HOST non réglé (exemple) — tcm env" ;;
-      *[!a-z0-9.-]*|'') ko "MCP_PUBLIC_HOST invalide: ${host}"; fails=$(( fails + 1 )) ;;
+      *[!a-z0-9.-]*|'') ko "MCP_PUBLIC_HOST invalide: ${host} (hostname nu requis — tcm env set MCP_PUBLIC_HOST https://ton-hôte le normalise)"; fails=$(( fails + 1 )) ;;
       *) ok "Hôte public: ${host}" ;;
     esac
   else
