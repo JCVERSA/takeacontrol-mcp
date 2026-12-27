@@ -290,6 +290,12 @@ const httpServer = createServer((req, res) => {
     return send(res, 429, { error: 'Rate limit exceeded' }, { 'retry-after': '60' });
   }
 
+  // Apres authentification seulement : un appel MCP peut durer longtemps
+  // (execution workspace sans plafond de delai) — ne pas laisser le timeout
+  // socket de la requete (requestTimeout) tuer la connexion pendant que
+  // l'outil tourne. Les protections pre-auth (headersTimeout) restent.
+  req.setTimeout(0);
+
   void mcpHandler(req, res).catch((error) => {
     console.error('[mcp] request failed:', error instanceof Error ? error.message : 'unknown error');
     if (!res.headersSent) send(res, 500, { error: 'Internal server error' });

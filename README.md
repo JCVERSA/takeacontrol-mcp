@@ -112,7 +112,7 @@ Active le connecteur uniquement dans les conversations où tu veux administrer l
 | `list_workspace` | Liste le workspace dédié de l'agent (dossier séparé du dépôt) |
 | `list_zip_archive / read_zip_entry` | Liste un ZIP et lit un fichier texte dedans, en mémoire sans extraction |
 | `workspace_write_file / workspace_delete_file` | (Optionnel, `MCP_WORKSPACE_EXEC=1`) Écrit/supprime dans le workspace seul (corbeille `.trash`) |
-| `run_workspace_script / run_workspace_command` | (Optionnel, `MCP_WORKSPACE_EXEC=1`) Lance un script ou une commande bornée dans le workspace (délai max 600 s par défaut, réglable par l'opérateur) |
+| `run_workspace_script / run_workspace_command` | (Optionnel, `MCP_WORKSPACE_EXEC=1`) Lance un script ou n'importe quelle commande dans le workspace, sans plafond interne de délai ni de commandes |
 
 Valider une demande préparée, depuis une session SSH :
 
@@ -125,7 +125,7 @@ sudo nebula-mcp-approve reject ID_DE_LA_DEMANDE    # pour rejeter
 
 En mode superviseur/conteneur (sandbox), pas de root ni de `/var/lib/...` : depuis la racine du clone, `./scripts/nebula-mcp-approve list` (mêmes sous-commandes) lit les demandes dans `data/approvals` et les sauvegardes dans `data/backups`, avec la même confirmation tapée. Si `MCP_CHAT_APPROVAL=1` (optionnel, mode superviseur uniquement), la même confirmation tapée dans la conversation Claude suffit : Claude relaie `APPLIQUER <ID>` à l'outil `approve_pending_change`, qui fait appliquer par ce même approbateur local (revalidation, sauvegarde, journal) — le terminal reste recommandé pour les changements sensibles. Raccourci équivalent dans les deux modes : `tcm approve` (une seule demande en attente = sélection automatique, sinon choix par numéro) et `tcm reject` — le diff et la confirmation tapée `APPLIQUER <ID>` restent affichés par le même script, toujours depuis ton terminal, jamais depuis Claude.
 
-**Workspace dédié à l'agent.** En plus des racines ci-dessus, Claude dispose d'un dossier de travail séparé du dépôt (`claude-workspace` à côté du clone en mode superviseur, `/var/lib/nebula-vps-mcp/workspace` en systemd, surchargeable par `MCP_WORKSPACE_DIR`) : la page `<URL publique>/workspace` (clé API requise, jamais en URL) permet d'y déposer et télécharger des fichiers — ZIP et binaires inclus — et Claude peut lister/lire les ZIP en mémoire (`list_zip_archive`, `read_zip_entry`) sans les extraire sur le disque. Avec `MCP_WORKSPACE_EXEC=1` (optionnel), Claude peut en outre écrire/supprimer des fichiers et lancer des scripts ou des commandes bornées **dans ce seul dossier** (cwd = workspace, délai plafonné à 600 s par défaut — `MCP_WORKSPACE_EXEC_TIMEOUT_MAX_SECONDS`, borne dure 3600 — et sortie plafonnée) ; voir la section Sécurité avant d'activer.
+**Workspace dédié à l'agent.** En plus des racines ci-dessus, Claude dispose d'un dossier de travail séparé du dépôt (`claude-workspace` à côté du clone en mode superviseur, `/var/lib/nebula-vps-mcp/workspace` en systemd, surchargeable par `MCP_WORKSPACE_DIR`) : la page `<URL publique>/workspace` (clé API requise, jamais en URL) permet d'y déposer et télécharger des fichiers — ZIP et binaires inclus — et Claude peut lister/lire les ZIP en mémoire (`list_zip_archive`, `read_zip_entry`) sans les extraire sur le disque. Avec `MCP_WORKSPACE_EXEC=1` (optionnel), Claude peut en outre écrire/supprimer des fichiers et lancer des scripts ou n'importe quelle commande **dans ce seul dossier** comme cwd, sans plafond interne de délai ni liste de commandes (seule la sortie *retournée* est tronquée, le processus va jusqu'au bout) ; voir la section Sécurité avant d'activer.
 
 Les versions précédentes sont sauvegardées dans le dossier de backups de l'état du service ; chaque décision est journalisée dans `/var/log/nebula-vps-mcp-approvals.log` (mode systemd).
 
@@ -143,8 +143,7 @@ Les versions précédentes sont sauvegardées dans le dossier de backups de l'é
 | `MCP_APPROVALS_DIR` | Demandes de modification en attente | `…/approvals` |
 | `MCP_CHAT_APPROVAL` | `1` = approbation des changements depuis le chat Claude (confirmation tapée relayée ; superviseur uniquement — voir Sécurité) | désactivé |
 | `MCP_WORKSPACE_DIR` | Dossier de travail dédié de l'agent, hors dépôt (page fichiers sur `/workspace`) | selon mode |
-| `MCP_WORKSPACE_EXEC` | `1` = écriture directe + exécution de scripts/commandes bornées dans le workspace seul (voir Sécurité) | désactivé |
-| `MCP_WORKSPACE_EXEC_TIMEOUT_MAX_SECONDS` | Plafond du délai par exécution workspace, réglé par l'opérateur seul (borne dure 3600) | `600` |
+| `MCP_WORKSPACE_EXEC` | `1` = écriture directe + exécution de scripts/commandes sans limite interne dans le workspace (cwd = workspace ; voir Sécurité) | désactivé |
 | `MCP_AUDIT_LOG_FILE` | Journal d'audit des appels MCP | `…/audit.log` |
 | `MCP_MAX_FILE_BYTES` / `MCP_MAX_LOG_LINES` | Bornes de lecture | `262144` / `200` |
 | `MCP_RATE_LIMIT_PER_MINUTE` | Limite de requêtes | `120` |

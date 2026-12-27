@@ -40,8 +40,18 @@ test('runConfined kills on timeout', async () => {
   assert.equal(run.timedOut, true);
 });
 
-test('runConfined truncates oversized output', async () => {
-  const run = await runConfined(process.execPath, ['-e', 'process.stdout.write("x".repeat(10000))'], { cwd: os.tmpdir(), maxOutputBytes: 100 });
+test('runConfined truncates oversized output capture without killing the process', async () => {
+  const run = await runConfined(process.execPath, ['-e', 'process.stdout.write("x".repeat(10000)); process.stderr.write("fin");'], { cwd: os.tmpdir(), maxOutputBytes: 100 });
   assert.equal(run.truncated, true);
   assert.ok(run.stdout.length <= 100);
+  // La sortie excessive ne tue plus : le processus finit normalement.
+  assert.equal(run.code, 0, JSON.stringify(run));
+  assert.equal(run.signal, null);
+});
+
+test('runConfined has no timeout unless explicitly requested', async () => {
+  const run = await runConfined(process.execPath, ['-e', 'setTimeout(() => process.stdout.write("done"), 250)'], { cwd: os.tmpdir() });
+  assert.equal(run.code, 0);
+  assert.equal(run.stdout, 'done');
+  assert.equal(run.timedOut, false);
 });

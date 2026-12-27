@@ -368,16 +368,36 @@ test('workspace exec : ecriture directe bornee, script et commande executes, ZIP
       assert.notEqual(cmdRun.result.isError, true, JSON.stringify(cmdRun));
       assert.ok(text(cmdRun).includes('42'), text(cmdRun));
 
-      // Plafond d'execution : 600 s par defaut (releve de 120 s). Le schema
-      // expose le maximum, la description l'affiche, et une valeur > 120 est
-      // acceptee (commande rapide : elle ne dure pas 300 s reellement).
+      // Aucun plafond interne : le schema n'expose aucun maximum de delai,
+      // une valeur elevee est acceptee (commande rapide : elle ne dure pas
+      // reellement 5000 s), et n'importe quel binaire peut etre lance.
       const toolList = parseSseJson((await postMcp(port, auth, JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'tools/list', params: {} }))).body);
       const runTool = toolList.result.tools.find((t) => t.name === 'run_workspace_command');
-      assert.equal(runTool.inputSchema.properties.timeout_seconds.maximum, 600, JSON.stringify(runTool.inputSchema));
-      assert.match(runTool.description, /600 s/);
-      const longTimeout = await call('run_workspace_command', { argv: ['python3', '-c', 'print(6*7)'], timeout_seconds: 300 });
+      // Zod rend le plafond technique maximal des entiers JS : aucun plafond pratique.
+      assert.ok(runTool.inputSchema.properties.timeout_seconds.maximum >= 31536000, JSON.stringify(runTool.inputSchema));
+      assert.match(runTool.description, /sans limite/);
+      const longTimeout = await call('run_workspace_command', { argv: ['python3', '-c', 'print(6*7)'], timeout_seconds: 5000 });
       assert.notEqual(longTimeout.result.isError, true, JSON.stringify(longTimeout));
       assert.ok(text(longTimeout).includes('42'), text(longTimeout));
+
+      const freeCmd = await call('run_workspace_command', { argv: ['echo', 'bonjour-libre'] });
+      assert.notEqual(freeCmd.result.isError, true, JSON.stringify(freeCmd));
+      assert.ok(text(freeCmd).includes('bonjour-libre'), text(freeCmd));
+
+      // Sortie volumineuse : capture tronquee mais processus non tue.
+      const loud = await call('run_workspace_command', { argv: ['python3', '-c', 'print("x" * 500000)'] });
+      assert.notEqual(loud.result.isError, true, JSON.stringify(loud).slice(0, 300));
+      assert.ok(text(loud).includes('code=0'), text(loud).slice(0, 200));
+      assert.ok(text(loud).includes('tronque=true'), text(loud).slice(0, 200));
+
+      // Fichier sans extension execute directement (shebang + permission +x).
+      const direct = await call('workspace_write_file', { path: 'outil-libre', content: '#!/bin/sh\necho direct-ok\n' });
+      assert.notEqual(direct.result.isError, true, JSON.stringify(direct));
+      const chmodRun = await call('run_workspace_command', { argv: ['sh', '-c', 'chmod +x outil-libre'] });
+      assert.notEqual(chmodRun.result.isError, true, JSON.stringify(chmodRun));
+      const directRun = await call('run_workspace_script', { file: 'outil-libre' });
+      assert.notEqual(directRun.result.isError, true, JSON.stringify(directRun));
+      assert.ok(text(directRun).includes('direct-ok'), text(directRun));
 
       const traversal = await call('workspace_write_file', { path: '../evil.txt', content: 'x' });
       assert.equal(traversal.result.isError, true, 'ecriture hors workspace acceptee');

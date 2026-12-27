@@ -8,11 +8,15 @@
   même script `nebula-mcp-approve` avec diff et confirmation tapée
   `APPLIQUER <ID>`. L'approbation reste hors MCP, dans le terminal de
   l'opérateur — seule la recherche manuelle de l'ID disparaît.
-- Plafond d'exécution workspace relevé de 120 s à 600 s par défaut et
-  réglable par l'opérateur seul
-  (`MCP_WORKSPACE_EXEC_TIMEOUT_MAX_SECONDS`, borne dure 3600 s) : assez long
-  pour une installation en une étape dans le workspace (npm/pip), sans
-  processus sans borne — et l'agent ne peut pas relever son propre plafond.
+- Exécution workspace sans plafonds internes, à la demande de l'opérateur
+  (« le workspace que je lui donne, sans restriction ») : plus de limite de
+  délai (120 s, puis 600 s — `timeout_seconds` libre, omis = sans limite),
+  plus de liste de commandes autorisées ni d'extensions pour les scripts
+  (tout fichier exécutable/shebang inclus), et une sortie trop longue
+  tronque seulement la capture retournée sans tuer le processus, qui va
+  jusqu'au bout. Le timeout socket HTTP des appels authentifiés est levé
+  pour ne pas couper une exécution longue. Reste assumé : même utilisateur
+  que le serveur, pas de bac à sable OS (voir SECURITY.md).
 - Approbation par chat optionnelle (`MCP_CHAT_APPROVAL=1`, désactivée par
   défaut, superviseur uniquement) : outils MCP `approve_pending_change` /
   `reject_pending_change` relayant la confirmation tapée « APPLIQUER <ID> »
@@ -26,8 +30,8 @@
   workspace), lecture de ZIP en mémoire sans extraction
   (`list_zip_archive` / `read_zip_entry`, bornes strictes), et — opt-in
   `MCP_WORKSPACE_EXEC=1` — écriture/suppression directes et exécution de
-  scripts/commandes bornées dans ce seul dossier (délai, sortie plafonnée,
-  même utilisateur que le serveur : voir SECURITY.md).
+  scripts/commandes sans plafond interne dans ce dossier comme cwd
+  (même utilisateur que le serveur : voir SECURITY.md).
 - Installation en une ligne (`scripts/install.sh`, `curl … | sh`) idempotente,
   pour VPS systemd comme pour conteneur/sandbox : installe Node 22 si besoin,
   clone en fast-forward, dépendances à heap plafonné, crée la commande `tcm`.

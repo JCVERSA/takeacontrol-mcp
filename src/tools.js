@@ -33,23 +33,18 @@ const CHAT_APPROVAL_SYSTEMD = approvalsDir.startsWith('/var/lib/nebula-vps-mcp')
 // MCP_WORKSPACE_EXEC=1 (opt-in explicite de l'operateur — ces outils lancent
 // du code comme l'utilisateur du serveur, ce n'est pas un bac a sable OS).
 const WORKSPACE_EXEC_ENABLED = ['1', 'true', 'yes', 'on'].includes(String(process.env.MCP_WORKSPACE_EXEC || '').toLowerCase());
-const WORKSPACE_MAX_WRITE_BYTES = envPositiveInt('MCP_WORKSPACE_MAX_BYTES', 1048576);
+// Ecriture directe bornee seulement par la memoire du serveur (un contenu
+// arrive en une fois dans le champ de l'outil) ; reglable par l'operateur.
+const WORKSPACE_MAX_WRITE_BYTES = envPositiveInt('MCP_WORKSPACE_MAX_BYTES', 10485760);
 const ZIP_MAX_ARCHIVE_BYTES = envPositiveInt('MCP_WORKSPACE_ZIP_MAX_BYTES', 52428800);
+// Execution workspace SANS plafond interne, a la demande de l'operateur :
+// aucun delai impose (timeout_seconds libre, omis = sans limite), aucune
+// liste de commandes ni d'extensions. Seule borne restante, technique : la
+// capture retournee a Claude est tronquee a 256 Ko par flux (memoire du
+// serveur et contexte du modele) — le processus, lui, n'est jamais tue pour
+// sa sortie et va jusqu'au bout. Voir SECURITY.md : cela tourne comme
+// l'utilisateur du serveur, ce n'est pas un bac a sable OS.
 const EXEC_OUTPUT_MAX_BYTES = 262144;
-// Plafond du delai par execution workspace (secondes), regle par l'operateur
-// uniquement via l'environnement (jamais par l'agent) : defaut 600 s — assez
-// long pour une installation en une fois dans le workspace (npm/pip), sans
-// laisser un processus tourne sans borne. Borne dure 3600 s.
-const EXEC_TIMEOUT_MAX_SECONDS = Math.min(envPositiveInt('MCP_WORKSPACE_EXEC_TIMEOUT_MAX_SECONDS', 600), 3600);
-const EXEC_TIMEOUT_MAX_MS = EXEC_TIMEOUT_MAX_SECONDS * 1000;
-const WORKSPACE_COMMANDS = {
-  python3: '/usr/bin/python3',
-  node: process.execPath,
-  npm: '/usr/bin/npm',
-  git: '/usr/bin/git',
-  ls: '/usr/bin/ls',
-  sh: '/usr/bin/sh'
-};
 
 function result(value) {
   return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] };
@@ -464,27 +459,27 @@ export function buildServer() {
     }));
 
     server.registerTool('run_workspace_script', {
-      description: `Execute un script du workspace dedie (.py via python3, .js/.mjs via node, .sh via sh) avec argument fixes (aucun shell libre). Session bornee : delai max ${EXEC_TIMEOUT_MAX_SECONDS} s, sortie plafonnee, repertoire de travail = workspace. Tourne comme l’utilisateur du serveur : activer MCP_WORKSPACE_EXEC seulement si ce niveau de confiance est voulu.`,
+      description: 'Execute un fichier du workspace dedie, sans limite interne : interpreteurs connus (.py via python3, .js/.mjs via node, .sh via sh), tout autre fichier regulier est execute directement (binaire ou script a shebang, permission +x requise). Arguments fixes, aucun shell libre. Aucun plafond de delai : timeout_seconds libre, omis = sans limite. La sortie retournee est tronquee au-dela de 256 Ko mais le processus n’est jamais tue pour sa sortie. Repertoire de travail = workspace. Tourne comme l’utilisateur du serveur : activer MCP_WORKSPACE_EXEC seulement si ce niveau de confiance est voulu.',
       inputSchema: z.object({
-        file: z.string().min(1).max(1024),
-        args: z.array(z.string().max(512)).max(20).optional(),
-        timeout_seconds: z.number().int().min(1).max(EXEC_TIMEOUT_MAX_SECONDS).optional()
+        file: z.string().min(1),
+        args: z.array(z.string()).optional(),
+        timeout_seconds: z.number().int().min(1).optional()
       })
     }, async ({ file, args, timeout_seconds: timeoutSeconds }) => safeTool('run_workspace_script', { file }, async () => {
-      const lower = file.toLowerCase();
-      let binary;
-      if (lower.endsWith('.py')) binary = '/usr/bin/python3';
-      else if (lower.endsWith('.js') || lower.endsWith('.mjs')) binary = process.execPath;
-      else if (lower.endsWith('.sh')) binary = '/usr/bin/sh';
-      else throw new Error('Extension non executable dans le workspace (.py, .js, .mjs, .sh uniquement).');
       const resolved = await resolveWorkspacePath(file, { mustExist: true });
       if (!(await fs.stat(resolved)).isFile()) throw new Error('Le script doit etre un fichier regulier.');
+      const lower = file.toLowerCase();
+      let binary = resolved;
+      let prefix = [];
+      if (lower.endsWith('.py')) { binary = '/usr/bin/python3'; prefix = [resolved]; }
+      else if (lower.endsWith('.js') || lower.endsWith('.mjs')) { binary = process.execPath; prefix = [resolved]; }
+      else if (lower.endsWith('.sh')) { binary = '/usr/bin/sh'; prefix = [resolved]; }
       const workspace = getWorkspaceDir();
       const tmpDir = path.join(workspace, '.tmp');
       await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
-      const run = await runConfined(binary, [resolved, ...(args || [])], {
+      const run = await runConfined(binary, [...prefix, ...(args || [])], {
         cwd: workspace,
-        timeoutMs: Math.min((timeoutSeconds || 30) * 1000, EXEC_TIMEOUT_MAX_MS),
+        timeoutMs: timeoutSeconds ? timeoutSeconds * 1000 : 0,
         maxOutputBytes: EXEC_OUTPUT_MAX_BYTES,
         env: { HOME: workspace, TMPDIR: tmpDir }
       });
@@ -492,24 +487,20 @@ export function buildServer() {
     }));
 
     server.registerTool('run_workspace_command', {
-      description: `Execute une commande bornee dans le workspace dedie (argv0 parmi : python3, node, npm, git, ls, sh), aucun shell libre sauf « sh -c » explicite. Delai max ${EXEC_TIMEOUT_MAX_SECONDS} s, sortie plafonnee, repertoire de travail = workspace. Meme avertissement de confiance que run_workspace_script.`,
+      description: 'Execute une commande dans le workspace dedie, sans limite interne : argv0 libre (binaire du PATH — python3, node, npm, pip, git, curl, ffmpeg… — ou chemin relatif/absolu, ex. un binaire telecharge dans le workspace), arguments passes tels quels, aucun shell sauf « sh -c » explicite. Aucun plafond de delai : timeout_seconds libre, omis = sans limite ; la sortie retournee est tronquee au-dela de 256 Ko mais le processus n’est jamais tue pour sa sortie. Repertoire de travail = workspace. Meme avertissement de confiance que run_workspace_script.',
       inputSchema: z.object({
-        argv: z.array(z.string().min(1).max(1024)).min(1).max(50),
-        timeout_seconds: z.number().int().min(1).max(EXEC_TIMEOUT_MAX_SECONDS).optional()
+        argv: z.array(z.string().min(1)).min(1),
+        timeout_seconds: z.number().int().min(1).optional()
       })
     }, async ({ argv, timeout_seconds: timeoutSeconds }) => safeTool('run_workspace_command', { command: argv[0] }, async () => {
-      const binary = WORKSPACE_COMMANDS[argv[0]];
-      if (!binary) {
-        throw new Error(`Commande non autorisee dans le workspace : ${argv[0]} (autorisees : ${Object.keys(WORKSPACE_COMMANDS).join(', ')}).`);
-      }
       if (argv.some((a) => a.includes('\0'))) throw new Error('Argument invalide.');
       const workspace = getWorkspaceDir();
       await ensureWorkspaceDir();
       const tmpDir = path.join(workspace, '.tmp');
       await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
-      const run = await runConfined(binary, argv.slice(1), {
+      const run = await runConfined(argv[0], argv.slice(1), {
         cwd: workspace,
-        timeoutMs: Math.min((timeoutSeconds || 30) * 1000, EXEC_TIMEOUT_MAX_MS),
+        timeoutMs: timeoutSeconds ? timeoutSeconds * 1000 : 0,
         maxOutputBytes: EXEC_OUTPUT_MAX_BYTES,
         env: { HOME: workspace, TMPDIR: tmpDir }
       });
