@@ -268,6 +268,23 @@ class ApproveCloneLayoutTest(unittest.TestCase):
         self.assertNotIn('Traceback', result.stderr)
 
 
+    @unittest.skipUnless(hasattr(os, 'geteuid') and os.geteuid() != 0, 'uniquement hors root')
+    def test_approve_readonly_parent_is_clean_error(self):
+        # Reproduit /srv non inscriptible : erreur explicite avant la
+        # confirmation interactive, jamais de traceback.
+        request = json.loads((self.pending / f'{self.request_id}.json').read_text(encoding='utf-8'))
+        target = pathlib.Path(request['path'])
+        target.write_text('contenu de test', encoding='utf-8')
+        target.parent.chmod(0o555)
+        try:
+            result = self.run_approve(self.repo / 'scripts' / 'nebula-mcp-approve', 'approve', self.request_id)
+        finally:
+            target.parent.chmod(0o755)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('non inscriptible', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+
+
 class ApproveRootsTest(unittest.TestCase):
     def test_missing_roots_are_skipped_not_fatal(self):
         with tempfile.TemporaryDirectory() as tmp:

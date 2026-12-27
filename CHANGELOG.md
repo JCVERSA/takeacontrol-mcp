@@ -31,6 +31,10 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- CLI d'approbation : un répertoire parent non inscriptible (ex. `/srv`
+  en lecture seule pour l'utilisateur du sandbox) produisait un traceback
+  *après* la confirmation tapée ; il est désormais détecté avant, avec
+  une erreur explicite et rien d'appliqué.
 - CLI d'approbation : une racine autorisée configurée mais absente de la
   machine (ex. `/var/www` dans un sandbox) faisait planter `approve` en
   traceback ; les racines absentes sont désormais ignorées, et un fichier

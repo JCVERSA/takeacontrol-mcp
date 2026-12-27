@@ -87,6 +87,8 @@ def validate_target(raw, must_exist):
         die('repertoire parent introuvable')
     if not any(parent == r or r in parent.parents for r in allowed):
         die('le parent reel sort des racines autorisees')
+    if not os.access(parent, os.W_OK):
+        die(f'repertoire parent non inscriptible: {parent} (le CLI doit pouvoir y creer un fichier temporaire; verifier les droits du repertoire)')
     if lexical.exists() or lexical.is_symlink():
         if lexical.is_symlink():
             die('lien symbolique refuse')
@@ -180,7 +182,10 @@ def approve(identifier):
     backup = backup_target(target)
     if item['operation'] == 'write':
         mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
-        fd, temp_name = tempfile.mkstemp(prefix='.nebula-mcp-', dir=str(target.parent))
+        try:
+            fd, temp_name = tempfile.mkstemp(prefix='.nebula-mcp-', dir=str(target.parent))
+        except OSError as error:
+            die(f'ecriture impossible dans {target.parent}: {error.strerror or error}')
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as stream:
                 stream.write(item['content'])
