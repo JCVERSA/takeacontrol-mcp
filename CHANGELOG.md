@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+- Installation en une ligne (`scripts/install.sh`, `curl … | sh`) idempotente,
+  pour VPS systemd comme pour conteneur/sandbox : installe Node 22 si besoin,
+  clone en fast-forward, dépendances à heap plafonné, crée la commande `tcm`.
+- Manager `tcm` (`manage.sh`) : install/update/start/stop/restart/status/
+  logs/env/doctor/clean/watchdog, détection auto systemd vs superviseur
+  conteneur (mode superviseur sans systemd, données locales dans `./data/`).
+- Watchdog anti-OOM porté de nebula-p/ncrafto : heap V8 déduite du cgroup,
+  `MALLOC_ARENA_MAX=2`, superviseur à redémarrage borné journalisé,
+  détection des OOM-kills kernel, verrous anti-double-démarrage, doctor
+  qui prouve la protection sur le processus réel. Smoke test du cycle de
+  vie complet en CI (`test/manage-smoke.sh`).
+
 ### Security
 - Journal d'audit local des appels MCP (JSON par ligne : outil, cible
   resumée, résultat, durée — sans contenus, confirmations ni clé API) dans

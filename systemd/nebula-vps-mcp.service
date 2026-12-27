@@ -10,7 +10,10 @@ Group=nebula-mcp
 SupplementaryGroups=systemd-journal
 WorkingDirectory=/opt/nebula-vps-mcp
 EnvironmentFile=/etc/nebula-vps-mcp/.env
-ExecStart=/usr/bin/node /opt/nebula-vps-mcp/src/index.js
+# Protection OOM (pattern nebula-p) : arenas glibc bridées + heap V8 plafonnée.
+# systemd redémarre le service en cas d'échec (Restart=on-failure ci-dessous).
+Environment=MALLOC_ARENA_MAX=2
+ExecStart=/usr/bin/node --max-old-space-size=256 /opt/nebula-vps-mcp/src/index.js
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=15

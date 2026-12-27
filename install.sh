@@ -23,7 +23,18 @@ if ! command -v cloudflared >/dev/null 2>&1; then
   echo "Attention : cloudflared n'a pas ete detecte. Le MCP peut fonctionner localement, mais le tunnel devra etre installe." >&2
 fi
 
-read -r -p "Nom d'hote public (ex. mcp.ton-domaine.com) : " PUBLIC_HOST
+# Hôte public : configuration existante prioritaire, puis TCM_PUBLIC_HOST,
+# sinon prompt interactif (permet l'installation one-line non interactive).
+PUBLIC_HOST=""
+if [[ -f "$ETC_DIR/.env" ]]; then
+  PUBLIC_HOST="$(sed -n 's/^MCP_PUBLIC_HOST=//p' "$ETC_DIR/.env" | tail -n 1)"
+fi
+if [[ -z "$PUBLIC_HOST" && -n "${TCM_PUBLIC_HOST:-}" ]]; then
+  PUBLIC_HOST="$TCM_PUBLIC_HOST"
+fi
+if [[ -z "$PUBLIC_HOST" ]]; then
+  read -r -p "Nom d'hote public (ex. mcp.ton-domaine.com) : " PUBLIC_HOST
+fi
 PUBLIC_HOST="$(printf '%s' "$PUBLIC_HOST" | tr '[:upper:]' '[:lower:]' | xargs)"
 if [[ ! "$PUBLIC_HOST" =~ ^[a-z0-9.-]+$ ]]; then
   echo "Nom d'hote invalide." >&2

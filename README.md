@@ -17,6 +17,43 @@ Aucun outil de shell arbitraire n'est exposé. Le serveur fonctionne sous un com
 
 ## Installation rapide
 
+### En une ligne (VPS systemd ou conteneur/sandbox)
+
+\`\`\`bash
+curl -fsSL "https://raw.githubusercontent.com/JCVERSA/takeacontrol-mcp/arena/65178950-takeacontrol-mcp/scripts/install.sh" | sh
+\`\`\`
+
+En interactif (assistant de configuration à la fin) :
+
+\`\`\`bash
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/JCVERSA/takeacontrol-mcp/arena/65178950-takeacontrol-mcp/scripts/install.sh)"
+\`\`\`
+
+L'installateur est idempotent (le relancer met à jour) : il installe Node.js 22 si besoin (root + apt), clone la branche `arena/65178950-takeacontrol-mcp` (`TCM_BRANCH=main` pour la branche de production), installe les dépendances avec un heap plafonné, crée la commande **`tcm`**, puis détecte l'environnement :
+
+- **systemd présent** : délègue à l'installateur systemd historique ci-dessous (service sur `127.0.0.1:8787`, config dans `/etc/nebula-vps-mcp/`).
+- **Conteneur/sandbox sans systemd** : mode superviseur dans le clone — `.env` local, données dans `./data/`, superviseur détaché avec redémarrage borné et watchdog cron. Aucun Docker-in-Docker requis.
+
+Ensuite : `tcm env` (hôte public), `tcm doctor`, `tcm start`. La clé API générée est à conserver dans un gestionnaire de mots de passe (`tcm env get MCP_API_KEY --reveal`).
+
+### Manager `tcm`
+
+| Commande | Rôle |
+|---|---|
+| `tcm install` | (Ré)installe dépendances, commande `tcm` et données selon le mode |
+| `tcm update` | Verrou anti-batch → `git pull --ff-only` → deps → restart |
+| `tcm start/stop/restart` | Cycle de vie (systemd ou superviseur) |
+| `tcm status` | Processus, RAM vs plafond cgroup, santé locale/publique, audit |
+| `tcm logs [filtre]` | Logs en direct (journal systemd ou `data/tcm.log` + `watchdog.log`) |
+| `tcm env [list\|get\|set\|unset]` | Configuration (assistant interactif, secrets masqués) |
+| `tcm doctor` | Diagnostic complet, avec preuve de la protection anti-OOM active |
+| `tcm clean` | Purge demandes expirées, verrous périmés, temporaires |
+| `tcm watchdog` | Relance si arrêté (pour cron, `* * * * *`) |
+
+Protection anti-OOM (portée de nebula-p) : heap V8 plafonnée selon la limite mémoire du cgroup (`--max-old-space-size`), `MALLOC_ARENA_MAX=2`, superviseur qui redémarre le serveur à backoff borné en journalisant chaque sortie (y compris les OOM-kills du kernel, détectés via `memory.events`), watchdog cron avec verrou anti-double-démarrage.
+
+### Installation systemd manuelle (classique)
+
 Prérequis : Debian 12, Node.js 22 ou plus, npm, systemd, sudo, openssl, Python 3 et cloudflared déjà installé/connecté.
 
 \`\`\`bash
@@ -27,8 +64,6 @@ sudo ./install.sh
 
 L'installateur demande le hostname public, par exemple mcp.ton-domaine.com, génère une clé API aléatoire et démarre le service sur 127.0.0.1:8787.
 
-La clé est affichée une seule fois pendant l'installation. Conserve-la dans un gestionnaire de mots de passe.
-
 ## Cloudflare Tunnel
 
 Dans le tunnel existant, ajoute une route **Published application** :
@@ -38,7 +73,7 @@ Dans le tunnel existant, ajoute une route **Published application** :
 | Hostname | mcp.ton-domaine.com |
 | Service | http://127.0.0.1:8787 |
 
-N'ouvre pas le port 8787 sur Internet. Le serveur écoute seulement sur loopback.
+N'ouvre pas le port 8787 sur Internet. En mode systemd, le serveur écoute seulement sur loopback. En mode superviseur/conteneur, il écoute sur `0.0.0.0` dans le conteneur (pour être joignable via une publication de port ou un tunnel latéral) : ne publie le port que si nécessaire — l'authentification Bearer et le contrôle Host/Origin restent obligatoires dans les deux modes.
 
 - Santé locale : curl http://127.0.0.1:8787/health
 - Santé publique : curl https://mcp.ton-domaine.com/health

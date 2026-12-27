@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Smoke test du manager tcm en mode superviseur (conteneur/sandbox, sans systemd).
+# Copie le dépôt dans un temporaire, installe, démarre, vérifie les preuves
+# anti-OOM sur le process réel, tue le node (-9) et vérifie le restart
+# automatique du superviseur, puis arrête proprement.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"
+APP="${TMP}/app"
+export HOME="${TMP}/home"
+export TCM_MODE="supervisor"
+PORT=18787
+fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
+
+cleanup() {
+  ( cd "${APP}" && bash ./manage.sh stop >/dev/null 2>&1 ) || true
+  rm -rf "${TMP}"
+}
+trap cleanup EXIT
+
+mkdir -p "${APP}" "${HOME}"
+( cd "${ROOT}" && tar --exclude=.git --exclude=node_modules -cf - . ) | ( cd "${APP}" && tar -xf - ) \
+  || fail "copie du dépôt impossible"
+cd "${APP}" || fail "cd ${APP} impossible"
+
+echo "== tcm install (mode superviseur) =="
+bash ./manage.sh install > "${TMP}/install.log" 2>&1 || { cat "${TMP}/install.log"; fail "tcm install a échoué"; }
+[ -f "${APP}/.env" ] || fail ".env local non créé"
+grep -Eq '^MCP_API_KEY=[0-9a-f]{64}$' "${APP}/.env" || fail "clé API générée absente/invalide dans .env"
+[ -f "${APP}/data/allowed-paths" ] || fail "data/allowed-paths non créé"
+[ -f "${APP}/data/services.allow" ] || fail "data/services.allow non créé"
+[ -x "${HOME}/.local/bin/tcm" ] || [ -L "${HOME}/.local/bin/tcm" ] || fail "commande tcm non liée dans ~/.local/bin"
+
+echo "== tcm env set/get (masquage) =="
+bash ./manage.sh env set MCP_PORT "${PORT}" >/dev/null || fail "env set MCP_PORT"
+bash ./manage.sh env set MCP_PUBLIC_HOST mcp.example.com >/dev/null || fail "env set MCP_PUBLIC_HOST"
+bash ./manage.sh env set MCP_HOST 127.0.0.1 >/dev/null || fail "env set MCP_HOST"
+KEY="$(bash ./manage.sh env get MCP_API_KEY --reveal)" || fail "env get --reveal"
+[ "${#KEY}" -ge 40 ] || fail "clé révélée trop courte"
+MASKED="$(bash ./manage.sh env get MCP_API_KEY)" || fail "env get masqué"
+[ "${MASKED}" != "${KEY}" ] || fail "la clé n'est pas masquée sans --reveal"
+case "${MASKED}" in *"${KEY}"*) fail "la valeur masquée contient la clé complète" ;; esac
+
+echo "== tcm start =="
+bash ./manage.sh start > "${TMP}/start.log" 2>&1 || { cat "${TMP}/start.log"; fail "tcm start a échoué"; }
+CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${PORT}/health")"
+[ "${CODE}" = "200" ] || fail "health inattendu: ${CODE}"
+
+SUP_PID="$(cat "${APP}/data/tcm.pid")"
+CHILD1="$(cat "${APP}/data/tcm-node.pid")"
+[ -n "${SUP_PID}" ] && [ -d "/proc/${SUP_PID}" ] || fail "superviseur introuvable"
+[ -n "${CHILD1}" ] && [ -d "/proc/${CHILD1}" ] || fail "node introuvable"
+tr '\0' ' ' < "/proc/${CHILD1}/cmdline" | grep -q -- '--max-old-space-size=' \
+  || fail "heap non plafonnée sur la cmdline du node"
+tr '\0' '\n' < "/proc/${CHILD1}/environ" | grep -q '^MALLOC_ARENA_MAX=2$' \
+  || fail "MALLOC_ARENA_MAX absent de l'environnement du node"
+echo "   preuves OOM OK (heap capé, MALLOC_ARENA_MAX=2, superviseur ${SUP_PID}, node ${CHILD1})"
+
+echo "== status / doctor / watchdog (en cours) =="
+bash ./manage.sh status >/dev/null || fail "tcm status (rc != 0)"
+bash ./manage.sh doctor > "${TMP}/doctor.log" 2>&1 || { cat "${TMP}/doctor.log"; fail "tcm doctor signale un blocage dans le smoke"; }
+bash ./manage.sh watchdog || fail "tcm watchdog pendant l'exécution"
+
+echo "== kill -9 du node : le superviseur doit redémarrer tout seul =="
+kill -9 "${CHILD1}" 2>/dev/null || fail "kill -9 impossible"
+RESTARTED=""
+for _ in $(seq 1 30); do
+  sleep 1
+  NEW_CHILD="$(cat "${APP}/data/tcm-node.pid" 2>/dev/null || true)"
+  if [ -n "${NEW_CHILD}" ] && [ "${NEW_CHILD}" != "${CHILD1}" ] && [ -d "/proc/${NEW_CHILD}" ]; then
+    CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${PORT}/health")"
+    if [ "${CODE}" = "200" ]; then RESTARTED="${NEW_CHILD}"; break; fi
+  fi
+done
+[ -n "${RESTARTED}" ] || fail "le superviseur n'a pas redémarré le node après SIGKILL"
+echo "   node redémarré automatiquement: ${CHILD1} -> ${RESTARTED}"
+
+echo "== tcm stop =="
+bash ./manage.sh stop >/dev/null 2>&1 || fail "tcm stop a échoué"
+for _ in $(seq 1 10); do
+  kill -0 "${SUP_PID}" 2>/dev/null || break
+  sleep 1
+done
+kill -0 "${SUP_PID}" 2>/dev/null && fail "superviseur encore vivant après stop"
+[ ! -f "${APP}/data/tcm.pid" ] || fail "fichier PID superviseur non nettoyé"
+[ ! -f "${APP}/data/tcm-node.pid" ] || fail "fichier PID node non nettoyé"
+
+echo "SMOKE MANAGER PASS"
