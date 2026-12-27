@@ -34,7 +34,9 @@ WATCHDOG_LOG="${DATA_DIR}/watchdog.log"
 LOCAL_ENV_FILE="${APP_DIR}/.env"
 SYSTEMD_ENV_FILE="/etc/nebula-vps-mcp/.env"
 SYSTEMD_STATE_DIR="/var/lib/nebula-vps-mcp"
-LOCKS_DIR="${TMPDIR:-/tmp}"
+# Verrous ancrés dans le clone : jamais sur $TMPDIR, dont la valeur varie
+# selon les plateformes (sandbox) et rendrait les verrous introuvables.
+LOCK_BASE_DIR="${TCM_LOCK_DIR:-${APP_DIR}/.tcm-locks}"
 
 if [ "$(id -u)" -eq 0 ]; then BIN_DIR="/usr/local/bin"; else BIN_DIR="${HOME:-/root}/.local/bin"; fi
 
@@ -197,7 +199,7 @@ npm_ci_capped() {
 LOCK_HELD=""
 lock_acquire() { # $1=nom $2=périmé_min
   local name="$1" stale_min="$2" age
-  local dir="${LOCKS_DIR}/tcm-${name}.lock"
+  local dir="${LOCK_BASE_DIR}/tcm-${name}.lock"
   if [ -d "${dir}" ]; then
     age=$(( ( $(date +%s) - $(stat -c %Y "${dir}" 2>/dev/null || echo 0) ) / 60 ))
     if [ "${age}" -ge "${stale_min}" ]; then
@@ -207,7 +209,8 @@ lock_acquire() { # $1=nom $2=périmé_min
       return 1
     fi
   fi
-  mkdir "${dir}" 2>/dev/null || return 1
+  mkdir -p "${LOCK_BASE_DIR}" 2>/dev/null || { warn "Impossible de créer le dossier de verrous ${LOCK_BASE_DIR}"; return 2; }
+  mkdir "${dir}" 2>/dev/null || { warn "Impossible de créer le verrou ${dir}"; return 2; }
   echo "$$" > "${dir}/pid"; date -Is > "${dir}/since"
   # Liste (pas une variable unique) : les verrous peuvent s'imbriquer
   # (update -> start, watchdog -> start) et doivent tous être libérés.
@@ -221,7 +224,7 @@ lock_release() {
   LOCK_HELD=""
 }
 update_lock_held() {
-  local dir="${LOCKS_DIR}/tcm-update.lock" age
+  local dir="${LOCK_BASE_DIR}/tcm-update.lock" age
   [ -d "${dir}" ] || return 1
   age=$(( ( $(date +%s) - $(stat -c %Y "${dir}" 2>/dev/null || echo 0) ) / 60 ))
   if [ "${age}" -ge 15 ]; then rm -rf "${dir}"; return 1; fi
@@ -420,7 +423,9 @@ cmd_start() {
   init_supervisor_data
   [ -f "${LOCAL_ENV_FILE}" ] || ensure_local_env
   mkdir -p "${DATA_DIR}"
-  lock_acquire "start" 3 || { warn "Un démarrage est déjà en cours (verrou) — patiente quelques secondes."; return 0; }
+  lock_acquire "start" 3; local start_lock_rc=$?
+  if [ "${start_lock_rc}" -eq 1 ]; then warn "Un démarrage est déjà en cours (verrou) — patiente quelques secondes."; return 0; fi
+  [ "${start_lock_rc}" -eq 0 ] || die "Impossible de poser le verrou de démarrage (voir ci-dessus)."
   nohup "${APP_DIR}/manage.sh" _supervise >> "${WATCHDOG_LOG}" 2>&1 &
   info "Superviseur lancé, logs: ${LOG_FILE} / ${WATCHDOG_LOG}"
   if wait_health 30; then
@@ -511,7 +516,9 @@ git_ff_update() {
 }
 cmd_update() {
   hdr "Mise à jour (${BRANCH})"
-  lock_acquire "update" 15 || die "Une mise à jour est déjà en cours — réessaie dans quelques minutes."
+  lock_acquire "update" 15; local lock_rc=$?
+  [ "${lock_rc}" -eq 1 ] && die "Une mise à jour est déjà en cours — réessaie dans quelques minutes."
+  [ "${lock_rc}" -eq 0 ] || die "Impossible de poser le verrou de mise à jour (voir ci-dessus) — aucun changement effectué."
   if [ "${MODE}" = "systemd" ]; then
     maybe_root systemctl stop "${SERVICE}.service" || true
     git_ff_update
@@ -813,7 +820,7 @@ cmd_clean() {
   fi
   ok "Demandes de modification expirées (>24h) purgées: ${n}"
   local lock nlock=0
-  for lock in "${LOCKS_DIR}"/tcm-*.lock; do
+  for lock in "${LOCK_BASE_DIR}"/tcm-*.lock; do
     [ -d "${lock}" ] || continue
     local age; age=$(( ( $(date +%s) - $(stat -c %Y "${lock}" 2>/dev/null || echo 0) ) / 60 ))
     if [ "${age}" -ge 15 ]; then rm -rf "${lock}"; nlock=$(( nlock + 1 )); fi

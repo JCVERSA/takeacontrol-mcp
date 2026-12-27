@@ -25,9 +25,9 @@ mkdir -p "${APP}" "${HOME}"
 cd "${APP}" || fail "cd ${APP} impossible"
 
 echo "== verrous imbriqués (update puis start) libérés ensemble =="
-( set -- help; source ./manage.sh >/dev/null 2>&1; lock_acquire update 15 || exit 3; lock_acquire start 3 || exit 4; lock_release; [ ! -d "${TMPDIR:-/tmp}/tcm-update.lock" ] && [ ! -d "${TMPDIR:-/tmp}/tcm-start.lock" ] ) \
+( set -- help; source ./manage.sh >/dev/null 2>&1; lock_acquire update 15 || exit 3; lock_acquire start 3 || exit 4; lock_release; [ ! -d "${APP}/.tcm-locks/tcm-update.lock" ] && [ ! -d "${APP}/.tcm-locks/tcm-start.lock" ] ) \
   || fail "les verrous imbriqués ne sont pas tous libérés (verrou orphelin)"
-rm -rf "${TMPDIR:-/tmp}/tcm-update.lock" "${TMPDIR:-/tmp}/tcm-start.lock"
+rm -rf "${APP}/.tcm-locks"
 
 echo "== tcm install (mode superviseur) =="
 bash ./manage.sh install > "${TMP}/install.log" 2>&1 || { cat "${TMP}/install.log"; fail "tcm install a échoué"; }

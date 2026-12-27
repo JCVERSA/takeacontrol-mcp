@@ -31,6 +31,10 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- Verrous du manager ancrés dans le clone (`.tcm-locks/`) plutôt que sur
+  `$TMPDIR`, dont la valeur varie selon les plateformes (sandbox) et
+  rendait les verrous introuvables ; un échec de création de verrou est
+  désormais distingué d'un verrou déjà tenu.
 - Verrous imbriqués du manager (update → start, watchdog → start) : tous
   les verrous pris sont libérés à la sortie, plus de verrou orphelin qui
   bloquait l'`update` suivant pendant jusqu'à 15 minutes.
