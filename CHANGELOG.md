@@ -31,6 +31,9 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- Diagnostic Docker : une sortie vide (`docker ps` OK, aucun conteneur
+  démarré) est désormais expliquée explicitement au lieu du
+  « (aucune sortie) » générique, pour éviter l'ambiguïté côté client MCP.
 - CLI d'approbation (`nebula-mcp-approve`) utilisable en mode
   clone/superviseur : lancé depuis le dépôt, il vise `data/approvals`
   (sans root, avec confirmation tapée) au lieu des chemins systemd codés

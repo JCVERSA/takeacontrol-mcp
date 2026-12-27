@@ -74,15 +74,23 @@ export function buildServer() {
     // sur le CLI docker du meme utilisateur (aucune frontiere de privilege
     // franchie), avec les memes arguments fixes que le helper.
     if (diagnostic === 'docker') {
+      let output;
       try {
-        return result(await runFixed('/usr/bin/sudo', ['-n', '/usr/local/sbin/nebula-mcp-docker'], { timeout: 15000 }));
+        output = await runFixed('/usr/bin/sudo', ['-n', '/usr/local/sbin/nebula-mcp-docker'], { timeout: 15000 });
       } catch (primaryError) {
         try {
-          return result(await runFixed('/usr/bin/docker', ['ps', '--no-trunc', '--format', '{{.Names}}\t{{.Status}}\t{{.Ports}}'], { timeout: 15000 }));
+          output = await runFixed('/usr/bin/docker', ['ps', '--no-trunc', '--format', '{{.Names}}\t{{.Status}}\t{{.Ports}}'], { timeout: 15000 });
         } catch {
           throw new Error(`Diagnostic Docker indisponible dans cet environnement : helper /usr/local/sbin/nebula-mcp-docker absent (installe par install.sh systemd uniquement) et CLI docker inutilisable sans sudo. Detail helper : ${primaryError.message}`);
         }
       }
+      // docker ps reussi sans sortie = aucun conteneur demarre ; le dire
+      // explicitement plutot que le '(aucune sortie)' generique de runFixed,
+      // sinon le client MCP ne peut pas distinguer succes vide et panne.
+      if (output === '(aucune sortie)') {
+        return result('Docker repond (docker ps OK) mais aucun conteneur demarre n est liste : soit ce daemon n a aucun conteneur, soit aucun n est en cours d execution (ce diagnostic lecture seule ne liste pas les conteneurs arretes).');
+      }
+      return result(output);
     }
     const commands = {
       memory: ['/usr/bin/free', ['-h']],
