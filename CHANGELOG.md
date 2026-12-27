@@ -42,6 +42,9 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- CLI d'approbation : les rejets sont désormais journalisés dans
+  `approvals.log` comme les applications (avant : seule l'application
+  était tracée, le rejet ne laissait que le fichier `processed/`).
 - CLI d'approbation : un répertoire parent non inscriptible (ex. `/srv`
   en lecture seule pour l'utilisateur du sandbox) produisait un traceback
   *après* la confirmation tapée ; il est désormais détecté avant, avec

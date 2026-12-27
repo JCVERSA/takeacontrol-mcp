@@ -224,6 +224,8 @@ def reject(identifier):
     item = load_request(identifier)
     DONE.mkdir(parents=True, exist_ok=True, mode=0o700)
     shutil.move(str(item['_file']), DONE / item['_file'].name)
+    with AUDIT.open('a', encoding='utf-8') as log:
+        log.write(json.dumps({'time': datetime.now(timezone.utc).isoformat(), 'id': identifier, 'operation': item['operation'], 'path': item['path'], 'result': 'demande rejetee'}) + '\n')
     print('Demande rejetee. Aucun fichier modifie.')
 
 

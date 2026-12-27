@@ -240,6 +240,11 @@ class ApproveCloneLayoutTest(unittest.TestCase):
         rejected = self.run_approve(script, 'reject', self.request_id)
         self.assertEqual(rejected.returncode, 0, rejected.stderr)
         self.assertTrue((self.pending / 'processed' / f'{self.request_id}.json').exists())
+        audit = self.repo / 'data' / 'approvals.log'
+        self.assertTrue(audit.exists(), 'le rejet doit etre journalise dans approvals.log')
+        audit_text = audit.read_text(encoding='utf-8')
+        self.assertIn(self.request_id, audit_text)
+        self.assertIn('demande rejetee', audit_text)
 
     @unittest.skipUnless(hasattr(os, 'geteuid') and os.geteuid() != 0, 'uniquement hors root')
     def test_systemd_layout_still_requires_root(self):
