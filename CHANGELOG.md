@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Added
+- Agent Skill `using-nebula-mcp` (`skills/using-nebula-mcp/`, zip
+  `skills/using-nebula-mcp.zip`) : apprend à Claude à bien utiliser ce MCP —
+  modèle deux zones (lecture/approbation vs workspace direct), jobs de fond
+  pour les longues tâches, protocoles `APPLIQUER <id>` et
+  `CONFIRMER <action> <service>`, recettes d'installation dans le workspace
+  (venv/faster-whisper, FFmpeg statique BtbN, HyperFrames) ; test garde-fou
+  de synchronisation avec les outils enregistrés.
 - Raccourcis terminaux `tcm approve` / `tcm reject` : sélection d'une
   demande en attente par numéro ou ID (automatique si une seule), puis le
   même script `nebula-mcp-approve` avec diff et confirmation tapée
