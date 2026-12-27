@@ -8,6 +8,11 @@
   même script `nebula-mcp-approve` avec diff et confirmation tapée
   `APPLIQUER <ID>`. L'approbation reste hors MCP, dans le terminal de
   l'opérateur — seule la recherche manuelle de l'ID disparaît.
+- Plafond d'exécution workspace relevé de 120 s à 600 s par défaut et
+  réglable par l'opérateur seul
+  (`MCP_WORKSPACE_EXEC_TIMEOUT_MAX_SECONDS`, borne dure 3600 s) : assez long
+  pour une installation en une étape dans le workspace (npm/pip), sans
+  processus sans borne — et l'agent ne peut pas relever son propre plafond.
 - Approbation par chat optionnelle (`MCP_CHAT_APPROVAL=1`, désactivée par
   défaut, superviseur uniquement) : outils MCP `approve_pending_change` /
   `reject_pending_change` relayant la confirmation tapée « APPLIQUER <ID> »

@@ -368,6 +368,17 @@ test('workspace exec : ecriture directe bornee, script et commande executes, ZIP
       assert.notEqual(cmdRun.result.isError, true, JSON.stringify(cmdRun));
       assert.ok(text(cmdRun).includes('42'), text(cmdRun));
 
+      // Plafond d'execution : 600 s par defaut (releve de 120 s). Le schema
+      // expose le maximum, la description l'affiche, et une valeur > 120 est
+      // acceptee (commande rapide : elle ne dure pas 300 s reellement).
+      const toolList = parseSseJson((await postMcp(port, auth, JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'tools/list', params: {} }))).body);
+      const runTool = toolList.result.tools.find((t) => t.name === 'run_workspace_command');
+      assert.equal(runTool.inputSchema.properties.timeout_seconds.maximum, 600, JSON.stringify(runTool.inputSchema));
+      assert.match(runTool.description, /600 s/);
+      const longTimeout = await call('run_workspace_command', { argv: ['python3', '-c', 'print(6*7)'], timeout_seconds: 300 });
+      assert.notEqual(longTimeout.result.isError, true, JSON.stringify(longTimeout));
+      assert.ok(text(longTimeout).includes('42'), text(longTimeout));
+
       const traversal = await call('workspace_write_file', { path: '../evil.txt', content: 'x' });
       assert.equal(traversal.result.isError, true, 'ecriture hors workspace acceptee');
 

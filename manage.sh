@@ -299,7 +299,7 @@ rss_mb() { awk '/^VmRSS:/{print int($2/1024)}' "/proc/$1/status" 2>/dev/null || 
 # ---------------------------------------------------------------------------
 load_supervisor_env() {
   local key val
-  for key in MCP_PUBLIC_HOST MCP_API_KEY MCP_HOST MCP_PORT MCP_PATH MCP_RATE_LIMIT_PER_MINUTE MCP_MAX_FILE_BYTES MCP_MAX_LOG_LINES MCP_CHAT_APPROVAL MCP_WORKSPACE_EXEC; do
+  for key in MCP_PUBLIC_HOST MCP_API_KEY MCP_HOST MCP_PORT MCP_PATH MCP_RATE_LIMIT_PER_MINUTE MCP_MAX_FILE_BYTES MCP_MAX_LOG_LINES MCP_CHAT_APPROVAL MCP_WORKSPACE_EXEC MCP_WORKSPACE_EXEC_TIMEOUT_MAX_SECONDS; do
     unset "${key}"
     val="$(env_value "${key}" "${LOCAL_ENV_FILE}")"
     [ -n "${val}" ] && export "${key}=${val}"
@@ -819,7 +819,8 @@ cmd_doctor() {
   if [ "${MODE}" = "systemd" ]; then ws_display="/var/lib/nebula-vps-mcp/workspace"; else ws_display="${TCM_WORKSPACE_DIR:-$(dirname "${APP_DIR}")/claude-workspace}"; fi
   info "Workspace dedie de l agent: ${ws_display} (page fichiers: http://127.0.0.1:$(eff_port)/workspace)"
   if [ "$(env_value MCP_WORKSPACE_EXEC "${file}")" = "1" ]; then
-    warn "Execution dans le workspace ACTIVEe (MCP_WORKSPACE_EXEC=1) : Claude peut ecrire et lancer des scripts dans le workspace dedie (voir SECURITY.md)."
+    local ws_timeout; ws_timeout="$(env_value MCP_WORKSPACE_EXEC_TIMEOUT_MAX_SECONDS "${file}")"
+    warn "Execution dans le workspace ACTIVEe (MCP_WORKSPACE_EXEC=1, delai max par execution : ${ws_timeout:-600} s) : Claude peut ecrire et lancer des scripts dans le workspace dedie (voir SECURITY.md)."
   fi
   echo
   if [ "${fails}" -eq 0 ]; then ok "Diagnostic global : RIEN DE BLOQUANT 🎉"; else ko "${fails} problème(s) bloquant(s) à corriger."; exit 1; fi

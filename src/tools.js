@@ -36,7 +36,12 @@ const WORKSPACE_EXEC_ENABLED = ['1', 'true', 'yes', 'on'].includes(String(proces
 const WORKSPACE_MAX_WRITE_BYTES = envPositiveInt('MCP_WORKSPACE_MAX_BYTES', 1048576);
 const ZIP_MAX_ARCHIVE_BYTES = envPositiveInt('MCP_WORKSPACE_ZIP_MAX_BYTES', 52428800);
 const EXEC_OUTPUT_MAX_BYTES = 262144;
-const EXEC_TIMEOUT_MAX_MS = 120000;
+// Plafond du delai par execution workspace (secondes), regle par l'operateur
+// uniquement via l'environnement (jamais par l'agent) : defaut 600 s — assez
+// long pour une installation en une fois dans le workspace (npm/pip), sans
+// laisser un processus tourne sans borne. Borne dure 3600 s.
+const EXEC_TIMEOUT_MAX_SECONDS = Math.min(envPositiveInt('MCP_WORKSPACE_EXEC_TIMEOUT_MAX_SECONDS', 600), 3600);
+const EXEC_TIMEOUT_MAX_MS = EXEC_TIMEOUT_MAX_SECONDS * 1000;
 const WORKSPACE_COMMANDS = {
   python3: '/usr/bin/python3',
   node: process.execPath,
@@ -459,11 +464,11 @@ export function buildServer() {
     }));
 
     server.registerTool('run_workspace_script', {
-      description: 'Execute un script du workspace dedie (.py via python3, .js/.mjs via node, .sh via sh) avec argument fixes (aucun shell libre). Session bornee : delai max 120 s, sortie plafonnee, repertoire de travail = workspace. Tourne comme l’utilisateur du serveur : activer MCP_WORKSPACE_EXEC seulement si ce niveau de confiance est voulu.',
+      description: `Execute un script du workspace dedie (.py via python3, .js/.mjs via node, .sh via sh) avec argument fixes (aucun shell libre). Session bornee : delai max ${EXEC_TIMEOUT_MAX_SECONDS} s, sortie plafonnee, repertoire de travail = workspace. Tourne comme l’utilisateur du serveur : activer MCP_WORKSPACE_EXEC seulement si ce niveau de confiance est voulu.`,
       inputSchema: z.object({
         file: z.string().min(1).max(1024),
         args: z.array(z.string().max(512)).max(20).optional(),
-        timeout_seconds: z.number().int().min(1).max(120).optional()
+        timeout_seconds: z.number().int().min(1).max(EXEC_TIMEOUT_MAX_SECONDS).optional()
       })
     }, async ({ file, args, timeout_seconds: timeoutSeconds }) => safeTool('run_workspace_script', { file }, async () => {
       const lower = file.toLowerCase();
@@ -487,10 +492,10 @@ export function buildServer() {
     }));
 
     server.registerTool('run_workspace_command', {
-      description: 'Execute une commande bornee dans le workspace dedie (argv0 parmi : python3, node, npm, git, ls, sh), aucun shell libre sauf « sh -c » explicite. Delai max 120 s, sortie plafonnee, repertoire de travail = workspace. Meme avertissement de confiance que run_workspace_script.',
+      description: `Execute une commande bornee dans le workspace dedie (argv0 parmi : python3, node, npm, git, ls, sh), aucun shell libre sauf « sh -c » explicite. Delai max ${EXEC_TIMEOUT_MAX_SECONDS} s, sortie plafonnee, repertoire de travail = workspace. Meme avertissement de confiance que run_workspace_script.`,
       inputSchema: z.object({
         argv: z.array(z.string().min(1).max(1024)).min(1).max(50),
-        timeout_seconds: z.number().int().min(1).max(120).optional()
+        timeout_seconds: z.number().int().min(1).max(EXEC_TIMEOUT_MAX_SECONDS).optional()
       })
     }, async ({ argv, timeout_seconds: timeoutSeconds }) => safeTool('run_workspace_command', { command: argv[0] }, async () => {
       const binary = WORKSPACE_COMMANDS[argv[0]];
