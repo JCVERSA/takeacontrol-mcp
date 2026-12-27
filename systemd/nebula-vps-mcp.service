@@ -1,0 +1,33 @@
+[Unit]
+Description=Nebula VPS MCP Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nebula-mcp
+Group=nebula-mcp
+SupplementaryGroups=systemd-journal
+WorkingDirectory=/opt/nebula-vps-mcp
+EnvironmentFile=/etc/nebula-vps-mcp/.env
+ExecStart=/usr/bin/node /opt/nebula-vps-mcp/src/index.js
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+UMask=0027
+
+# Durcissement systemd sans couper sudo pour l’outil systemctl strictement borne.
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/nebula-vps-mcp/approvals
+
+[Install]
+WantedBy=multi-user.target
