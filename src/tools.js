@@ -1,0 +1,185 @@
+import os from 'node:os';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { McpServer } from '@modelcontextprotocol/server';
+import * as z from 'zod/v4';
+import { runFixed } from './commands.js';
+import { assertAllowedService, getAllowedRoots, resolveAllowedPath } from './security.js';
+
+const MAX_FILE_BYTES = Number(process.env.MCP_MAX_FILE_BYTES || 262144);
+const MAX_LOG_LINES = Number(process.env.MCP_MAX_LOG_LINES || 200);
+const approvalsDir = process.env.MCP_APPROVALS_DIR || '/var/lib/nebula-vps-mcp/approvals';
+
+function result(value) {
+  return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] };
+}
+function fail(error) {
+  return result(`Erreur : ${error instanceof Error ? error.message : String(error)}`);
+}
+async function safeTool(fn) {
+  try { return await fn(); } catch (error) { return fail(error); }
+}
+async function createApproval(payload) {
+  await fs.mkdir(approvalsDir, { recursive: true, mode: 0o700 });
+  const id = crypto.randomUUID();
+  const record = { id, createdAt: new Date().toISOString(), expiresAt: Date.now() + 24 * 60 * 60 * 1000, ...payload };
+  const target = path.join(approvalsDir, `${id}.json`);
+  await fs.writeFile(target, JSON.stringify(record, null, 2), { mode: 0o600, flag: 'wx' });
+  return { id, expiresIn: '24 heures', operation: payload.operation, path: payload.path };
+}
+
+export function buildServer() {
+  const server = new McpServer({ name: 'nebula-vps-mcp', version: '0.1.0' });
+
+  server.registerTool('server_overview', {
+    description: 'Affiche l’etat general du VPS : OS, uptime, CPU, charge et memoire. Lecture seule.',
+    inputSchema: z.object({})
+  }, async () => safeTool(async () => result({
+    hostname: os.hostname(), platform: `${os.type()} ${os.release()}`, architecture: os.arch(),
+    uptimeSeconds: os.uptime(), cpuCores: os.cpus().length,
+    loadAverage: os.loadavg(), memory: {
+      totalBytes: os.totalmem(), freeBytes: os.freemem(),
+      usedPercent: Math.round((1 - os.freemem() / os.totalmem()) * 100)
+    }
+  })));
+
+  server.registerTool('disk_usage', {
+    description: 'Affiche l’utilisation des disques et systèmes de fichiers. Lecture seule.',
+    inputSchema: z.object({})
+  }, async () => safeTool(async () => result(await runFixed('/usr/bin/df', ['-hT', '-x', 'tmpfs', '-x', 'devtmpfs']))));
+
+  server.registerTool('run_diagnostic', {
+    description: 'Execute un diagnostic predefini. Aucun shell libre ni argument arbitraire.',
+    inputSchema: z.object({ diagnostic: z.enum(['memory', 'uptime', 'failed_services', 'processes', 'docker']) })
+  }, async ({ diagnostic }) => safeTool(async () => {
+    const commands = {
+      memory: ['/usr/bin/free', ['-h']],
+      uptime: ['/usr/bin/uptime', []],
+      failed_services: ['/usr/bin/systemctl', ['--failed', '--no-pager', '--no-legend']],
+      processes: ['/usr/bin/ps', ['-eo', 'pid,ppid,user,%cpu,%mem,comm', '--sort=-%cpu']],
+      docker: ['/usr/bin/docker', ['ps', '--no-trunc', '--format', '{{.Names}}\t{{.Status}}\t{{.Ports}}']]
+    };
+    const [binary, args] = commands[diagnostic];
+    return result(await runFixed(binary, args, { timeout: 15000 }));
+  }));
+
+  server.registerTool('list_system_services', {
+    description: 'Liste les unites systemd, y compris celles qui sont arretees. Lecture seule.',
+    inputSchema: z.object({ filter: z.string().max(80).optional() })
+  }, async ({ filter }) => safeTool(async () => {
+    const raw = await runFixed('/usr/bin/systemctl', ['list-units', '--type=service', '--all', '--no-pager', '--no-legend']);
+    const lines = raw.split('\n').filter(Boolean);
+    const filtered = filter ? lines.filter((line) => line.toLowerCase().includes(filter.toLowerCase())) : lines;
+    return result(filtered.slice(0, 150).join('\n') || 'Aucun service trouve.');
+  }));
+
+  server.registerTool('service_action', {
+    description: 'Consulte ou controle un service systemd autorise. Les actions start/stop/restart doivent etre demandees explicitement a l’utilisateur avant l’appel. Le service doit figurer dans services.allow.',
+    inputSchema: z.object({
+      service: z.string().min(1).max(128),
+      action: z.enum(['status', 'start', 'stop', 'restart']),
+      user_confirmation: z.string().optional()
+    })
+  }, async ({ service, action, user_confirmation }) => safeTool(async () => {
+    await assertAllowedService(service);
+    if (action !== 'status') {
+      const expected = `CONFIRMER ${action.toUpperCase()} ${service}`;
+      if (user_confirmation !== expected) throw new Error(`Confirmation requise. Demander explicitement a l’utilisateur de confirmer, puis fournir exactement : ${expected}`);
+    }
+    const output = await runFixed('/usr/bin/sudo', ['-n', '/usr/local/sbin/nebula-mcp-systemctl', action, service], { timeout: 60000 });
+    return result(output);
+  }));
+
+  server.registerTool('service_logs', {
+    description: 'Lit les journaux systemd d’un service explicitement autorise. Lecture seule.',
+    inputSchema: z.object({ service: z.string().min(1).max(128), lines: z.number().int().min(1).max(MAX_LOG_LINES).default(100) })
+  }, async ({ service, lines }) => safeTool(async () => {
+    await assertAllowedService(service);
+    return result(await runFixed('/usr/bin/journalctl', ['--no-pager', '--output=short-iso', '-u', service, '-n', String(lines)], { timeout: 15000 }));
+  }));
+
+  server.registerTool('list_allowed_roots', {
+    description: 'Affiche les racines de fichiers que le MCP est autorise a consulter.',
+    inputSchema: z.object({})
+  }, async () => safeTool(async () => result(await getAllowedRoots())));
+
+  server.registerTool('list_directory', {
+    description: 'Liste un dossier dans les racines autorisees. Les liens symboliques et fichiers sensibles ne sont pas exposes.',
+    inputSchema: z.object({ path: z.string().min(1).max(1024) })
+  }, async ({ path: requestedPath }) => safeTool(async () => {
+    const safe = await resolveAllowedPath(requestedPath);
+    const entries = await fs.readdir(safe, { withFileTypes: true });
+    const output = [];
+    for (const entry of entries.slice(0, 200)) {
+      const full = path.join(safe, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      const stat = await fs.stat(full).catch(() => null);
+      if (!stat) continue;
+      output.push({ name: entry.name, type: stat.isDirectory() ? 'directory' : 'file', size: stat.isFile() ? stat.size : undefined });
+    }
+    return result({ path: safe, entries: output, truncated: entries.length > 200 });
+  }));
+
+  server.registerTool('read_file', {
+    description: 'Lit un fichier texte dans les racines autorisees. Les fichiers de secrets et fichiers trop volumineux sont bloques.',
+    inputSchema: z.object({ path: z.string().min(1).max(1024) })
+  }, async ({ path: requestedPath }) => safeTool(async () => {
+    const safe = await resolveAllowedPath(requestedPath);
+    const stat = await fs.stat(safe);
+    if (!stat.isFile()) throw new Error('Le chemin ne correspond pas a un fichier.');
+    if (stat.size > MAX_FILE_BYTES) throw new Error(`Fichier trop volumineux (limite ${MAX_FILE_BYTES} octets).`);
+    const data = await fs.readFile(safe);
+    if (data.includes(0)) throw new Error('Fichier binaire refuse.');
+    return result({ path: safe, bytes: stat.size, content: data.toString('utf8') });
+  }));
+
+  server.registerTool('git_status', {
+    description: 'Affiche git status dans un depot autorise. Ne modifie rien.',
+    inputSchema: z.object({ path: z.string().min(1).max(1024) })
+  }, async ({ path: requestedPath }) => safeTool(async () => {
+    const safe = await resolveAllowedPath(requestedPath);
+    const stat = await fs.stat(safe);
+    if (!stat.isDirectory()) throw new Error('Le chemin doit etre un dossier de depot.');
+    return result(await runFixed('/usr/bin/git', ['-C', safe, 'status', '--short', '--branch'], { timeout: 15000 }));
+  }));
+
+  server.registerTool('request_file_change', {
+    description: 'Prepare une creation ou modification de fichier. Ne change rien directement : l’application exige une validation locale sur le VPS via nebula-mcp-approve.',
+    inputSchema: z.object({ path: z.string().min(1).max(1024), content: z.string().max(MAX_FILE_BYTES), reason: z.string().min(5).max(500) })
+  }, async ({ path: requestedPath, content, reason }) => safeTool(async () => {
+    if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) throw new Error(`Contenu trop volumineux (limite ${MAX_FILE_BYTES} octets).`);
+    const safe = await resolveAllowedPath(requestedPath, { mustExist: false });
+    const existing = await fs.lstat(safe).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
+    if (existing?.isSymbolicLink() || (existing && !existing.isFile())) throw new Error('Seuls les fichiers reguliers peuvent etre modifies.');
+    const approval = await createApproval({ operation: 'write', path: safe, content, reason });
+    return result({ ...approval, message: 'Aucune modification effectuee. Validation locale necessaire sur le VPS.' });
+  }));
+
+  server.registerTool('request_file_removal', {
+    description: 'Prepare la suppression d’un fichier. Le fichier sera place en sauvegarde lors de la validation locale, pas detruit directement.',
+    inputSchema: z.object({ path: z.string().min(1).max(1024), reason: z.string().min(5).max(500) })
+  }, async ({ path: requestedPath, reason }) => safeTool(async () => {
+    const safe = await resolveAllowedPath(requestedPath);
+    const stat = await fs.lstat(safe);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Seuls les fichiers reguliers peuvent etre retires.');
+    const approval = await createApproval({ operation: 'remove', path: safe, reason });
+    return result({ ...approval, message: 'Aucun fichier retire. Validation locale necessaire. La validation deplace le fichier en sauvegarde.' });
+  }));
+
+  server.registerTool('list_pending_file_changes', {
+    description: 'Liste les demandes de modifications en attente de validation locale sur le VPS.',
+    inputSchema: z.object({})
+  }, async () => safeTool(async () => {
+    await fs.mkdir(approvalsDir, { recursive: true, mode: 0o700 });
+    const names = (await fs.readdir(approvalsDir)).filter((name) => name.endsWith('.json')).slice(0, 50);
+    const items = [];
+    for (const name of names) {
+      const item = JSON.parse(await fs.readFile(path.join(approvalsDir, name), 'utf8'));
+      items.push({ id: item.id, operation: item.operation, path: item.path, reason: item.reason, expiresAt: item.expiresAt });
+    }
+    return result(items);
+  }));
+
+  return server;
+}
