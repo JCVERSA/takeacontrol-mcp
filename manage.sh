@@ -806,6 +806,9 @@ cmd_doctor() {
   command -v cloudflared >/dev/null 2>&1 && ok "cloudflared présent" || warn "cloudflared absent — requis seulement pour publier le MCP via un tunnel Cloudflare (route -> http://127.0.0.1:$(eff_port))"
   [ -f "$(eff_allowed_paths)" ] && ok "Racines autorisées: $(eff_allowed_paths)" || { ko "Fichier des racines absent: $(eff_allowed_paths) — tcm install"; fails=$(( fails + 1 )); }
   [ -f "$(eff_services_allow)" ] && ok "Services autorisés: $(eff_services_allow)" || { ko "Fichier des services absent: $(eff_services_allow) — tcm install"; fails=$(( fails + 1 )); }
+  if [ "$(env_value MCP_CHAT_APPROVAL "${file}")" = "1" ]; then
+    warn "Approbation par chat activee (MCP_CHAT_APPROVAL=1) : Claude peut appliquer les demandes apres confirmation tapee dans la conversation (voir SECURITY.md). Le terminal reste recommande pour les changements sensibles."
+  fi
   echo
   if [ "${fails}" -eq 0 ]; then ok "Diagnostic global : RIEN DE BLOQUANT 🎉"; else ko "${fails} problème(s) bloquant(s) à corriger."; exit 1; fi
 }
