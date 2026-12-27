@@ -222,10 +222,13 @@ class ApproveCloneLayoutTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_approve(self, script, *args):
+    def run_approve(self, script, *args, env_extra=None):
+        env = dict(os.environ)
+        if env_extra:
+            env.update(env_extra)
         return subprocess.run(
             [sys.executable, str(script), *args],
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, env=env,
             capture_output=True, text=True, timeout=30,
         )
 
@@ -283,6 +286,27 @@ class ApproveCloneLayoutTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('non inscriptible', result.stderr)
         self.assertNotIn('Traceback', result.stderr)
+
+
+    def test_clone_env_confirmation_approve_without_tty(self):
+        # Voie chat (MCP_CHAT_APPROVAL=1 cote serveur) : la phrase tapee
+        # dans la conversation arrive via MCP_APPROVE_CONFIRMATION.
+        request = json.loads((self.pending / f'{self.request_id}.json').read_text(encoding='utf-8'))
+        target = pathlib.Path(request['path'])
+        target.write_text('contenu de test', encoding='utf-8')
+        script = self.repo / 'scripts' / 'nebula-mcp-approve'
+        wrong = self.run_approve(script, 'approve', self.request_id,
+                                 env_extra={'MCP_APPROVE_CONFIRMATION': 'APPLIQUER autre-chose'})
+        self.assertEqual(wrong.returncode, 1, wrong.stderr)
+        self.assertTrue(target.exists(), 'confirmation fausse : fichier intact')
+        self.assertTrue((self.pending / f'{self.request_id}.json').exists(),
+                        'demande toujours en attente apres refus')
+        ok = self.run_approve(script, 'approve', self.request_id,
+                              env_extra={'MCP_APPROVE_CONFIRMATION': f'APPLIQUER {self.request_id}'})
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertFalse(target.exists(), 'retrait applique : fichier deplace en sauvegarde')
+        self.assertTrue((self.pending / 'processed' / f'{self.request_id}.json').exists())
+        self.assertTrue(any((self.repo / 'data' / 'backups').glob('*test.txt')), 'sauvegarde creee')
 
 
 class ApproveRootsTest(unittest.TestCase):

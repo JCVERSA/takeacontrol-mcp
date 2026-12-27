@@ -294,7 +294,7 @@ rss_mb() { awk '/^VmRSS:/{print int($2/1024)}' "/proc/$1/status" 2>/dev/null || 
 # ---------------------------------------------------------------------------
 load_supervisor_env() {
   local key val
-  for key in MCP_PUBLIC_HOST MCP_API_KEY MCP_HOST MCP_PORT MCP_PATH MCP_RATE_LIMIT_PER_MINUTE MCP_MAX_FILE_BYTES MCP_MAX_LOG_LINES; do
+  for key in MCP_PUBLIC_HOST MCP_API_KEY MCP_HOST MCP_PORT MCP_PATH MCP_RATE_LIMIT_PER_MINUTE MCP_MAX_FILE_BYTES MCP_MAX_LOG_LINES MCP_CHAT_APPROVAL; do
     unset "${key}"
     val="$(env_value "${key}" "${LOCAL_ENV_FILE}")"
     [ -n "${val}" ] && export "${key}=${val}"
@@ -620,6 +620,9 @@ cmd_status() {
   if [ -d "${adir}" ]; then
     local n; n="$(find "${adir}" -maxdepth 1 -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
     info "Demandes de modification en attente: ${n} (${adir})"
+  fi
+  if [ "$(env_value MCP_CHAT_APPROVAL)" = "1" ]; then
+    warn "Approbation par chat activee (MCP_CHAT_APPROVAL=1) : Claude peut appliquer les demandes apres confirmation tapee dans la conversation (voir SECURITY.md). Le terminal reste recommande pour les changements sensibles."
   fi
   local audit; audit="$(eff_audit_log)"
   if [ -f "${audit}" ]; then info "Journal d'audit: ${audit} ($(wc -l < "${audit}" | tr -d ' ') lignes)"; fi

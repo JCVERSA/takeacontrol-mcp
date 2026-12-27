@@ -14,6 +14,11 @@ test('runFixed throws with stderr on non-zero exit instead of returning it as su
   );
 });
 
+test('runFixed passes extra env vars to the child (chat approval relay)', async () => {
+  const out = await runFixed(process.execPath, ['-e', 'process.stdout.write(process.env.MCP_TEST_RELAY || "absent")'], { env: { MCP_TEST_RELAY: 'relaye' } });
+  assert.equal(out, 'relaye');
+});
+
 test('runFixed still reports missing binaries distinctly', async () => {
   await assert.rejects(
     runFixed('/usr/bin/nebula-commande-inexistante-xyz', []),

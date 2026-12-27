@@ -107,6 +107,8 @@ Active le connecteur uniquement dans les conversations où tu veux administrer l
 | `request_file_change` | Préparer une création/modification (approbation SSH requise) |
 | `request_file_removal` | Préparer un retrait (sauvegardé à l'approbation, jamais détruit) |
 | `list_pending_file_changes` | Demandes en attente (les expirées > 24 h sont purgées) |
+| `approve_pending_change` | (Optionnel, `MCP_CHAT_APPROVAL=1`) Applique une demande en attente après confirmation tapée dans le chat |
+| `reject_pending_change` | (Optionnel, `MCP_CHAT_APPROVAL=1`) Rejette une demande en attente |
 
 Valider une demande préparée, depuis une session SSH :
 
@@ -117,7 +119,7 @@ sudo nebula-mcp-approve approve ID_DE_LA_DEMANDE   # tape exactement : APPLIQUER
 sudo nebula-mcp-approve reject ID_DE_LA_DEMANDE    # pour rejeter
 ```
 
-En mode superviseur/conteneur (sandbox), pas de root ni de `/var/lib/...` : depuis la racine du clone, `./scripts/nebula-mcp-approve list` (mêmes sous-commandes) lit les demandes dans `data/approvals` et les sauvegardes dans `data/backups`, avec la même confirmation tapée. Raccourci équivalent dans les deux modes : `tcm approve` (une seule demande en attente = sélection automatique, sinon choix par numéro) et `tcm reject` — le diff et la confirmation tapée `APPLIQUER <ID>` restent affichés par le même script, toujours depuis ton terminal, jamais depuis Claude.
+En mode superviseur/conteneur (sandbox), pas de root ni de `/var/lib/...` : depuis la racine du clone, `./scripts/nebula-mcp-approve list` (mêmes sous-commandes) lit les demandes dans `data/approvals` et les sauvegardes dans `data/backups`, avec la même confirmation tapée. Si `MCP_CHAT_APPROVAL=1` (optionnel, mode superviseur uniquement), la même confirmation tapée dans la conversation Claude suffit : Claude relaie `APPLIQUER <ID>` à l'outil `approve_pending_change`, qui fait appliquer par ce même approbateur local (revalidation, sauvegarde, journal) — le terminal reste recommandé pour les changements sensibles. Raccourci équivalent dans les deux modes : `tcm approve` (une seule demande en attente = sélection automatique, sinon choix par numéro) et `tcm reject` — le diff et la confirmation tapée `APPLIQUER <ID>` restent affichés par le même script, toujours depuis ton terminal, jamais depuis Claude.
 
 Les versions précédentes sont sauvegardées dans le dossier de backups de l'état du service ; chaque décision est journalisée dans `/var/log/nebula-vps-mcp-approvals.log` (mode systemd).
 
@@ -133,6 +135,7 @@ Les versions précédentes sont sauvegardées dans le dossier de backups de l'é
 | `MCP_ALLOWED_PATHS_FILE` | Racines fichiers autorisées (1 par ligne) | `/etc/nebula-vps-mcp/allowed-paths` ou `data/allowed-paths` |
 | `MCP_ALLOWED_SERVICES_FILE` | Services systemd autorisés (1 par ligne) | `/etc/nebula-vps-mcp/services.allow` ou `data/services.allow` |
 | `MCP_APPROVALS_DIR` | Demandes de modification en attente | `…/approvals` |
+| `MCP_CHAT_APPROVAL` | `1` = approbation des changements depuis le chat Claude (confirmation tapée relayée ; superviseur uniquement — voir Sécurité) | désactivé |
 | `MCP_AUDIT_LOG_FILE` | Journal d'audit des appels MCP | `…/audit.log` |
 | `MCP_MAX_FILE_BYTES` / `MCP_MAX_LOG_LINES` | Bornes de lecture | `262144` / `200` |
 | `MCP_RATE_LIMIT_PER_MINUTE` | Limite de requêtes | `120` |

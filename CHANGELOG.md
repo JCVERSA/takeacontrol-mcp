@@ -8,6 +8,12 @@
   même script `nebula-mcp-approve` avec diff et confirmation tapée
   `APPLIQUER <ID>`. L'approbation reste hors MCP, dans le terminal de
   l'opérateur — seule la recherche manuelle de l'ID disparaît.
+- Approbation par chat optionnelle (`MCP_CHAT_APPROVAL=1`, désactivée par
+  défaut, superviseur uniquement) : outils MCP `approve_pending_change` /
+  `reject_pending_change` relayant la confirmation tapée « APPLIQUER <ID> »
+  dans la conversation vers le même approbateur local (revalidation,
+  sauvegarde, journal). Le terminal reste la voie recommandée pour les
+  changements sensibles ; en mode systemd le chat refuse explicitement.
 - Installation en une ligne (`scripts/install.sh`, `curl … | sh`) idempotente,
   pour VPS systemd comme pour conteneur/sandbox : installe Node 22 si besoin,
   clone en fast-forward, dépendances à heap plafonné, crée la commande `tcm`.

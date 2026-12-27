@@ -171,12 +171,22 @@ def approve(identifier):
         current = target.read_text(encoding='utf-8', errors='replace').splitlines() if target.exists() else []
         proposed = content.splitlines()
         print('\n'.join(difflib.unified_diff(current, proposed, fromfile='actuel', tofile='nouveau', lineterm='')))
-    if not sys.stdin.isatty():
-        die('validation interactive obligatoire; relancer depuis un terminal')
     phrase = f"APPLIQUER {identifier}"
-    answer = input(f"\nTape exactement « {phrase} » pour confirmer: ").strip()
-    if answer != phrase:
-        die('confirmation incorrecte; aucune modification effectuee', 1)
+    # Confirmation relayee par le chat (serveur MCP_CHAT_APPROVAL=1) : la
+    # phrase tapee par l'operateur dans la conversation arrive via
+    # l'environnement de l'enfant. Sans elle, confirmation interactive
+    # obligatoire (defaut terminal). Le controle root de la disposition
+    # systemd (main) n'est pas affecte par cette variable.
+    env_answer = os.environ.get('MCP_APPROVE_CONFIRMATION', '').strip()
+    if env_answer:
+        if env_answer != phrase:
+            die('confirmation incorrecte; aucune modification effectuee', 1)
+    elif not sys.stdin.isatty():
+        die('validation interactive obligatoire; relancer depuis un terminal')
+    else:
+        answer = input(f"\nTape exactement « {phrase} » pour confirmer: ").strip()
+        if answer != phrase:
+            die('confirmation incorrecte; aucune modification effectuee', 1)
 
     BACKUPS.mkdir(parents=True, exist_ok=True, mode=0o700)
     backup = backup_target(target)

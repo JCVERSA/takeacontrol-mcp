@@ -3,13 +3,13 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export async function runFixed(binary, args, { timeout = 12000, maxBuffer = 1024 * 1024 } = {}) {
+export async function runFixed(binary, args, { timeout = 12000, maxBuffer = 1024 * 1024, env: extraEnv = {} } = {}) {
   try {
     const result = await execFileAsync(binary, args, {
       timeout,
       maxBuffer,
       windowsHide: true,
-      env: { PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C.UTF-8' }
+      env: { PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C.UTF-8', ...extraEnv }
     });
     return (result.stdout || '').trim() || '(aucune sortie)';
   } catch (error) {

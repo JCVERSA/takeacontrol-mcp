@@ -2,6 +2,7 @@ import os from 'node:os';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { runFixed } from './commands.js';
@@ -15,6 +16,15 @@ function envPositiveInt(name, fallback) {
 const MAX_FILE_BYTES = envPositiveInt('MCP_MAX_FILE_BYTES', 262144);
 const MAX_LOG_LINES = envPositiveInt('MCP_MAX_LOG_LINES', 200);
 const approvalsDir = process.env.MCP_APPROVALS_DIR || '/var/lib/nebula-vps-mcp/approvals';
+const APPROVER_SCRIPT = fileURLToPath(new URL('../scripts/nebula-mcp-approve', import.meta.url));
+// Approbation depuis le chat (optionnelle, desactivee par defaut) : les
+// outils approve/reject ne sont enregistres que si MCP_CHAT_APPROVAL=1.
+// Meme confirmation tapee que le terminal (« APPLIQUER <id> »), relaiee par
+// Claude ; voir SECURITY.md pour le compromis de securite assume.
+const CHAT_APPROVAL_ENABLED = ['1', 'true', 'yes', 'on'].includes(String(process.env.MCP_CHAT_APPROVAL || '').toLowerCase());
+// En disposition systemd (/var/lib/...), l'approbateur exige root : le chat
+// y est refuse explicitement, le terminal (tcm approve) reste la voie.
+const CHAT_APPROVAL_SYSTEMD = approvalsDir.startsWith('/var/lib/nebula-vps-mcp');
 
 function result(value) {
   return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] };
@@ -183,7 +193,7 @@ export function buildServer() {
   }));
 
   server.registerTool('request_file_change', {
-    description: 'Prepare une creation ou modification de fichier. Ne change rien directement : l’application exige une validation locale sur le VPS via nebula-mcp-approve.',
+    description: 'Prepare une creation ou modification de fichier. Ne change rien directement : l’application exige ensuite une validation par l’utilisateur — terminal (tcm approve / nebula-mcp-approve), ou confirmation tapee dans le chat si MCP_CHAT_APPROVAL=1 (voir approve_pending_change).',
     inputSchema: z.object({ path: z.string().min(1).max(1024), content: z.string().max(MAX_FILE_BYTES), reason: z.string().min(5).max(500) })
   }, async ({ path: requestedPath, content, reason }) => safeTool('request_file_change', { path: requestedPath, reason, contentBytes: Buffer.byteLength(content, 'utf8') }, async () => {
     if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) throw new Error(`Contenu trop volumineux (limite ${MAX_FILE_BYTES} octets).`);
@@ -195,7 +205,7 @@ export function buildServer() {
   }));
 
   server.registerTool('request_file_removal', {
-    description: 'Prepare la suppression d’un fichier. Le fichier sera place en sauvegarde lors de la validation locale, pas detruit directement.',
+    description: 'Prepare la suppression d’un fichier. Le fichier sera place en sauvegarde lors de la validation par l’utilisateur (terminal, ou chat si MCP_CHAT_APPROVAL=1), pas detruit directement.',
     inputSchema: z.object({ path: z.string().min(1).max(1024), reason: z.string().min(5).max(500) })
   }, async ({ path: requestedPath, reason }) => safeTool('request_file_removal', { path: requestedPath, reason }, async () => {
     const safe = await resolveAllowedPath(requestedPath);
@@ -206,7 +216,7 @@ export function buildServer() {
   }));
 
   server.registerTool('list_pending_file_changes', {
-    description: 'Liste les demandes de modifications en attente de validation locale sur le VPS.',
+    description: 'Liste les demandes de modifications en attente de validation par l’utilisateur (terminal, ou chat si MCP_CHAT_APPROVAL=1).',
     inputSchema: z.object({})
   }, async () => safeTool('list_pending_file_changes', {}, async () => {
     await fs.mkdir(approvalsDir, { recursive: true, mode: 0o700 });
@@ -226,6 +236,42 @@ export function buildServer() {
     items.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
     return result(items.slice(0, 50).map(({ createdAt, ...item }) => item));
   }));
+
+  if (CHAT_APPROVAL_ENABLED) {
+    server.registerTool('approve_pending_change', {
+      description: 'Approuve et applique une demande en attente mise en file par request_file_change/request_file_removal : l’approbateur local revalide le chemin (racines autorisees, fichiers sensibles, liens), affiche le diff, sauvegarde l’ancienne version, applique (creation/ecriture ou retrait vers la sauvegarde), deplace la demande en processed et journalise. A appeler UNIQUEMENT apres que l’utilisateur a tape exactement la confirmation « APPLIQUER <id> » dans la conversation : la retransmettre telle quelle, ne jamais l’inventer ni la completer a sa place.',
+      inputSchema: z.object({ id: z.string().min(1).max(64), confirmation: z.string().min(1).max(128) })
+    }, async ({ id, confirmation }) => safeTool('approve_pending_change', { id }, async () => {
+      if (CHAT_APPROVAL_SYSTEMD) throw new Error('Approbation par chat desactivee en mode systemd (l’approbateur y exige root) : utiliser le terminal (tcm approve / sudo nebula-mcp-approve).');
+      if (confirmation !== `APPLIQUER ${id}`) throw new Error(`Confirmation invalide. Demander explicitement a l’utilisateur de taper exactement : APPLIQUER ${id}`);
+      const output = await runFixed('/usr/bin/python3', [APPROVER_SCRIPT, 'approve', id], {
+        timeout: 15000,
+        env: {
+          MCP_APPROVE_CONFIRMATION: confirmation,
+          MCP_APPROVALS_DIR: approvalsDir,
+          MCP_APPROVALS_AUDIT_LOG: path.join(path.dirname(approvalsDir), 'approvals.log'),
+          ...(process.env.MCP_ALLOWED_PATHS_FILE ? { MCP_ALLOWED_PATHS_FILE: process.env.MCP_ALLOWED_PATHS_FILE } : {})
+        }
+      });
+      return result(`Approbation appliquee et journalisee. ${output}`);
+    }));
+
+    server.registerTool('reject_pending_change', {
+      description: 'Rejette une demande en attente : elle est deplacee en processed, aucun fichier n’est touche. A appeler apres accord explicite de l’utilisateur dans la conversation.',
+      inputSchema: z.object({ id: z.string().min(1).max(64) })
+    }, async ({ id }) => safeTool('reject_pending_change', { id }, async () => {
+      if (CHAT_APPROVAL_SYSTEMD) throw new Error('Rejet par chat desactive en mode systemd : utiliser le terminal (tcm reject / sudo nebula-mcp-approve).');
+      const output = await runFixed('/usr/bin/python3', [APPROVER_SCRIPT, 'reject', id], {
+        timeout: 15000,
+        env: {
+          MCP_APPROVALS_DIR: approvalsDir,
+          MCP_APPROVALS_AUDIT_LOG: path.join(path.dirname(approvalsDir), 'approvals.log'),
+          ...(process.env.MCP_ALLOWED_PATHS_FILE ? { MCP_ALLOWED_PATHS_FILE: process.env.MCP_ALLOWED_PATHS_FILE } : {})
+        }
+      });
+      return result(`Demande rejetee, aucun fichier modifie. ${output}`);
+    }));
+  }
 
   return server;
 }

@@ -112,6 +112,8 @@ CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${
 [ "${CODE}" = "200" ] || fail "health inattendu après start convergent: ${CODE}"
 
 echo "== tcm approve/reject (raccourci terminal, une seule demande) =="
+bash ./manage.sh env set MCP_CHAT_APPROVAL 1 >/dev/null || fail "env set MCP_CHAT_APPROVAL"
+( set -- help; source ./manage.sh >/dev/null 2>&1; load_supervisor_env; [ "${MCP_CHAT_APPROVAL:-}" = "1" ] ) || fail "MCP_CHAT_APPROVAL n'est pas exporte au superviseur"
 mkdir -p "${APP}/smoke-root" "${APP}/data/approvals" || fail "préparation smoke approve impossible"
 printf '%s\n' "${APP}/smoke-root" >> "${APP}/data/allowed-paths"
 REQ_ID="11111111-2222-3333-4444-555555555555"
