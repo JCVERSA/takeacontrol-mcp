@@ -1,0 +1,4 @@
+# Une racine autorisee par ligne. Commencer par des chemins de projets non sensibles.
+/opt
+/srv
+/var/www
