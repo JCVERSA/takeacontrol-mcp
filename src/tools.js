@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { McpServer } from '@modelcontextprotocol/server';
+import { TasksExtension, declaresTasksExtension } from '@modelcontextprotocol/server/ext/tasks';
 import * as z from 'zod/v4';
 import { runFixed, runConfined } from './commands.js';
+import { WorkspaceTaskStore, cancelJob, getJob, listJobs, readJobTail, startJob } from './jobs.js';
 import { auditCall } from './audit.js';
 import { assertAllowedService, ensureWorkspaceDir, getAllowedRoots, getWorkspaceDir, isSensitivePath, resolveAllowedPath, resolveWorkspacePath } from './security.js';
 
@@ -39,12 +41,17 @@ const WORKSPACE_MAX_WRITE_BYTES = envPositiveInt('MCP_WORKSPACE_MAX_BYTES', 1048
 const ZIP_MAX_ARCHIVE_BYTES = envPositiveInt('MCP_WORKSPACE_ZIP_MAX_BYTES', 52428800);
 // Execution workspace SANS plafond interne, a la demande de l'operateur :
 // aucun delai impose (timeout_seconds libre, omis = sans limite), aucune
-// liste de commandes ni d'extensions. Seule borne restante, technique : la
-// capture retournee a Claude est tronquee a 256 Ko par flux (memoire du
-// serveur et contexte du modele) — le processus, lui, n'est jamais tue pour
-// sa sortie et va jusqu'au bout. Voir SECURITY.md : cela tourne comme
-// l'utilisateur du serveur, ce n'est pas un bac a sable OS.
-const EXEC_OUTPUT_MAX_BYTES = 262144;
+// liste de commandes ni d'extensions. Pour les taches longues, les jobs de
+// fond (start_workspace_job, voir jobs.js) et les taches MCP Tasks evitent
+// de tenir la connexion ouverte au-dela des limites du client Muse
+// (~60 s mesurees sur claude.ai, 240 s documentees) et des proxys
+// (Cloudflare : 125 s). Seule borne restante, technique : la capture
+// synchrone retournee a Claude est tronquee a 60000 octets par flux, pour
+// rester sous la limite de resultat claude.ai (~150000 caracteres) au
+// total stdout+stderr — le processus, lui, n'est jamais tue pour sa sortie
+// et va jusqu'au bout. Voir SECURITY.md : cela tourne comme l'utilisateur
+// du serveur, ce n'est pas un bac a sable OS.
+const EXEC_OUTPUT_MAX_BYTES = 60000;
 
 function result(value) {
   return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] };
@@ -185,8 +192,61 @@ function formatRunResult(run) {
   return result(parts.join('\n'));
 }
 
+// Preparation commune execution synchrone / job de fond / tache MCP.
+async function ensureExecWorkspace() {
+  const workspace = getWorkspaceDir();
+  await ensureWorkspaceDir();
+  const tmpDir = path.join(workspace, '.tmp');
+  await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
+  return { workspace, tmpDir, env: { HOME: workspace, TMPDIR: tmpDir } };
+}
+function scriptTarget(file, resolved) {
+  const lower = file.toLowerCase();
+  if (lower.endsWith('.py')) return { binary: '/usr/bin/python3', prefix: [resolved] };
+  if (lower.endsWith('.js') || lower.endsWith('.mjs')) return { binary: process.execPath, prefix: [resolved] };
+  if (lower.endsWith('.sh')) return { binary: '/usr/bin/sh', prefix: [resolved] };
+  return { binary: resolved, prefix: [] };
+}
+async function resolveScriptTarget(file) {
+  const resolved = await resolveWorkspacePath(file, { mustExist: true });
+  if (!(await fs.stat(resolved)).isFile()) throw new Error('Le script doit etre un fichier regulier.');
+  return scriptTarget(file, resolved);
+}
+function jobSummary(job) {
+  return {
+    job_id: job.id,
+    status: job.status,
+    pid: job.pid,
+    label: job.label,
+    started_at: job.startedAt,
+    ended_at: job.endedAt,
+    exit_code: job.exitCode,
+    signal: job.signal,
+    timed_out: job.timedOut,
+    cancelled: job.cancelled,
+    timeout_seconds: job.timeoutSeconds,
+    log_bytes_total: job.logBytes,
+    log_truncated: job.logTruncated,
+    ...(job.error ? { error: job.error } : {})
+  };
+}
+
 export function buildServer() {
-  const server = new McpServer({ name: 'nebula-vps-mcp', version: '0.1.0' });
+  // Extension MCP Tasks (experimentale cote SDK) : seulement avec
+  // l'execution workspace, et un appel tools/call ne devient une tache que
+  // si le client declare l'extension dans sa requete (declaresTasksExtension)
+  // — sinon le comportement synchrone/jobs manuel s'applique inchangé.
+  let tasksExtension = null;
+  if (WORKSPACE_EXEC_ENABLED) {
+    tasksExtension = new TasksExtension(
+      new WorkspaceTaskStore(() => getWorkspaceDir()),
+      { defaultTtlMs: null, defaultPollIntervalMs: 5000 }
+    );
+  }
+  const server = new McpServer(
+    { name: 'nebula-vps-mcp', version: '0.1.0' },
+    tasksExtension ? { extensions: [tasksExtension] } : {}
+  );
 
   server.registerTool('server_overview', {
     description: 'Affiche l’etat general du VPS : OS, uptime, CPU, charge et memoire. Lecture seule.',
@@ -459,25 +519,21 @@ export function buildServer() {
     }));
 
     server.registerTool('run_workspace_script', {
-      description: 'Execute un fichier du workspace dedie, sans limite interne : interpreteurs connus (.py via python3, .js/.mjs via node, .sh via sh), tout autre fichier regulier est execute directement (binaire ou script a shebang, permission +x requise). Arguments fixes, aucun shell libre. Aucun plafond de delai : timeout_seconds libre, omis = sans limite. La sortie retournee est tronquee au-dela de 256 Ko mais le processus n’est jamais tue pour sa sortie. Repertoire de travail = workspace. Tourne comme l’utilisateur du serveur : activer MCP_WORKSPACE_EXEC seulement si ce niveau de confiance est voulu.',
+      description: 'Execute un fichier du workspace dedie, sans limite interne : interpreteurs connus (.py via python3, .js/.mjs via node, .sh via sh), tout autre fichier regulier est execute directement (binaire ou script a shebang, permission +x requise). Arguments fixes, aucun shell libre. Aucun plafond de delai : timeout_seconds libre, omis = sans limite. La sortie retournee est tronquee a 60000 octets par flux mais le processus n’est jamais tue pour sa sortie. Si le client declare l’extension MCP Tasks, cet appel demarre un job de fond et retourne un handle de tache au lieu d’attendre ; pour une longue tache sans Tasks, preferer start_workspace_job + get_workspace_job. Repertoire de travail = workspace. Tourne comme l’utilisateur du serveur : activer MCP_WORKSPACE_EXEC seulement si ce niveau de confiance est voulu.',
       inputSchema: z.object({
         file: z.string().min(1),
         args: z.array(z.string()).optional(),
         timeout_seconds: z.number().int().min(1).optional()
       })
-    }, async ({ file, args, timeout_seconds: timeoutSeconds }) => safeTool('run_workspace_script', { file }, async () => {
-      const resolved = await resolveWorkspacePath(file, { mustExist: true });
-      if (!(await fs.stat(resolved)).isFile()) throw new Error('Le script doit etre un fichier regulier.');
-      const lower = file.toLowerCase();
-      let binary = resolved;
-      let prefix = [];
-      if (lower.endsWith('.py')) { binary = '/usr/bin/python3'; prefix = [resolved]; }
-      else if (lower.endsWith('.js') || lower.endsWith('.mjs')) { binary = process.execPath; prefix = [resolved]; }
-      else if (lower.endsWith('.sh')) { binary = '/usr/bin/sh'; prefix = [resolved]; }
-      const workspace = getWorkspaceDir();
-      const tmpDir = path.join(workspace, '.tmp');
-      await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
-      const run = await runConfined(binary, [...prefix, ...(args || [])], {
+    }, async ({ file, args, timeout_seconds: timeoutSeconds }, ctx) => safeTool('run_workspace_script', { file }, async () => {
+      const { binary, prefix } = await resolveScriptTarget(file);
+      const execArgs = [...prefix, ...(args || [])];
+      const { workspace, tmpDir, env } = await ensureExecWorkspace();
+      if (tasksExtension && declaresTasksExtension(ctx)) {
+        const job = await startJob({ workspace, binary, args: execArgs, label: `script ${file}`, timeoutSeconds, env });
+        return tasksExtension.create(ctx, { context: { jobId: job.record.id }, ttlMs: null, pollIntervalMs: 5000 });
+      }
+      const run = await runConfined(binary, execArgs, {
         cwd: workspace,
         timeoutMs: timeoutSeconds ? timeoutSeconds * 1000 : 0,
         maxOutputBytes: EXEC_OUTPUT_MAX_BYTES,
@@ -487,17 +543,18 @@ export function buildServer() {
     }));
 
     server.registerTool('run_workspace_command', {
-      description: 'Execute une commande dans le workspace dedie, sans limite interne : argv0 libre (binaire du PATH — python3, node, npm, pip, git, curl, ffmpeg… — ou chemin relatif/absolu, ex. un binaire telecharge dans le workspace), arguments passes tels quels, aucun shell sauf « sh -c » explicite. Aucun plafond de delai : timeout_seconds libre, omis = sans limite ; la sortie retournee est tronquee au-dela de 256 Ko mais le processus n’est jamais tue pour sa sortie. Repertoire de travail = workspace. Meme avertissement de confiance que run_workspace_script.',
+      description: 'Execute une commande dans le workspace dedie, sans limite interne : argv0 libre (binaire du PATH — python3, node, npm, pip, git, curl, ffmpeg… — ou chemin relatif/absolu, ex. un binaire telecharge dans le workspace), arguments passes tels quels, aucun shell sauf « sh -c » explicite. Aucun plafond de delai : timeout_seconds libre, omis = sans limite ; la sortie retournee est tronquee a 60000 octets par flux mais le processus n’est jamais tue pour sa sortie. Si le client declare l’extension MCP Tasks, cet appel demarre un job de fond et retourne un handle de tache au lieu d’attendre ; pour une longue tache sans Tasks, preferer start_workspace_job + get_workspace_job. Repertoire de travail = workspace. Meme avertissement de confiance que run_workspace_script.',
       inputSchema: z.object({
         argv: z.array(z.string().min(1)).min(1),
         timeout_seconds: z.number().int().min(1).optional()
       })
-    }, async ({ argv, timeout_seconds: timeoutSeconds }) => safeTool('run_workspace_command', { command: argv[0] }, async () => {
+    }, async ({ argv, timeout_seconds: timeoutSeconds }, ctx) => safeTool('run_workspace_command', { command: argv[0] }, async () => {
       if (argv.some((a) => a.includes('\0'))) throw new Error('Argument invalide.');
-      const workspace = getWorkspaceDir();
-      await ensureWorkspaceDir();
-      const tmpDir = path.join(workspace, '.tmp');
-      await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
+      const { workspace, tmpDir, env } = await ensureExecWorkspace();
+      if (tasksExtension && declaresTasksExtension(ctx)) {
+        const job = await startJob({ workspace, binary: argv[0], args: argv.slice(1), label: argv.join(' '), timeoutSeconds, env });
+        return tasksExtension.create(ctx, { context: { jobId: job.record.id }, ttlMs: null, pollIntervalMs: 5000 });
+      }
       const run = await runConfined(argv[0], argv.slice(1), {
         cwd: workspace,
         timeoutMs: timeoutSeconds ? timeoutSeconds * 1000 : 0,
@@ -505,6 +562,83 @@ export function buildServer() {
         env: { HOME: workspace, TMPDIR: tmpDir }
       });
       return formatRunResult(run);
+    }));
+
+    server.registerTool('start_workspace_job', {
+      description: 'Demarre un job de fond dans le workspace dedie et retourne immediatement son job_id, sans attendre la fin : fait pour les taches longues (installation, rendu, telechargement) qui depasseraient la limite d’un appel synchrone cote client ou proxy. Fournir soit argv (commande libre), soit file et args (script du workspace). La sortie est journalisee dans workspace/.jobs/<job_id>.log et survit aux coupures de connexion et aux redemarrages du serveur ; suivre l’avancement avec get_workspace_job, arreter avec cancel_workspace_job. Aucun plafond interne de delai : timeout_seconds optionnel = seulement la borne que vous choisissez.',
+      inputSchema: z.object({
+        argv: z.array(z.string().min(1)).min(1).optional(),
+        file: z.string().min(1).optional(),
+        args: z.array(z.string()).optional(),
+        timeout_seconds: z.number().int().min(1).optional()
+      })
+    }, async ({ argv, file, args, timeout_seconds: timeoutSeconds }) => safeTool('start_workspace_job', { file: file || argv?.[0] }, async () => {
+      if (Boolean(argv) === Boolean(file)) throw new Error('Fournir exactement un des deux : argv (commande) ou file (script du workspace).');
+      const { workspace, env } = await ensureExecWorkspace();
+      let binary;
+      let execArgs;
+      let label;
+      if (argv) {
+        if (argv.some((a) => a.includes('\0'))) throw new Error('Argument invalide.');
+        binary = argv[0];
+        execArgs = argv.slice(1);
+        label = argv.join(' ');
+      } else {
+        const target = await resolveScriptTarget(file);
+        binary = target.binary;
+        execArgs = [...target.prefix, ...(args || [])];
+        label = `script ${file}`;
+      }
+      const job = await startJob({ workspace, binary, args: execArgs, label, timeoutSeconds, env });
+      return result({
+        ...jobSummary(job.record),
+        log: `.jobs/${job.record.id}.log`,
+        next: 'Suivre avec get_workspace_job (job_id), arreter avec cancel_workspace_job.'
+      });
+    }));
+
+    server.registerTool('get_workspace_job', {
+      description: 'Lit l’etat d’un job de fond du workspace (running/completed/failed/cancelled, code de sortie, pid) et la queue de son journal (.jobs/<job_id>.log). max_chars borne la queue retournee (defaut 60000, max 120000 pour rester sous la limite de resultat du client) ; le job lui-meme n’est jamais affecte.',
+      inputSchema: z.object({
+        job_id: z.string().min(1),
+        max_chars: z.number().int().min(1).max(120000).optional()
+      })
+    }, async ({ job_id: jobId, max_chars: maxChars }) => safeTool('get_workspace_job', { job_id: jobId }, async () => {
+      const workspace = getWorkspaceDir();
+      const job = await getJob(workspace, jobId);
+      if (!job) throw new Error(`Job introuvable : ${jobId} (aucun fichier .jobs/${jobId}.json dans le workspace).`);
+      const tail = await readJobTail(workspace, jobId, maxChars || 60000);
+      return result({
+        ...jobSummary(job),
+        log_bytes: tail.bytes,
+        log_tail_truncated: tail.truncated,
+        log_tail: tail.text
+      });
+    }));
+
+    server.registerTool('list_workspace_jobs', {
+      description: 'Liste les jobs de fond du workspace dedie (plus recents d’abord) : id, statut, pid, horaires et codes de sortie. Le journal complet de chacun reste dans .jobs/<job_id>.log.',
+      inputSchema: z.object({
+        limit: z.number().int().min(1).max(200).optional()
+      })
+    }, async ({ limit }) => safeTool('list_workspace_jobs', {}, async () => {
+      const jobs = await listJobs(getWorkspaceDir(), limit || 50);
+      return result({ jobs: jobs.map(jobSummary) });
+    }));
+
+    server.registerTool('cancel_workspace_job', {
+      description: 'Arrete un job de fond du workspace en cours (SIGKILL sur son groupe de processus, enfants inclus) et le marque cancelled. Sans effet sur un job deja termine.',
+      inputSchema: z.object({
+        job_id: z.string().min(1)
+      })
+    }, async ({ job_id: jobId }) => safeTool('cancel_workspace_job', { job_id: jobId }, async () => {
+      const job = await cancelJob(getWorkspaceDir(), jobId);
+      if (!job) throw new Error(`Job introuvable : ${jobId}.`);
+      return result({
+        ...jobSummary(job),
+        log: `.jobs/${job.id}.log`,
+        note: job.status === 'running' ? 'Arret demande ; le statut passe a cancelled quand le processus se termine (relire avec get_workspace_job).' : undefined
+      });
     }));
   }
 

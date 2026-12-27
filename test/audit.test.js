@@ -61,6 +61,23 @@ test('auditCall never logs content, confirmations or secrets passed in target', 
   });
 });
 
+test('auditCall logs job_id/status/code for background jobs, never the command', async () => {
+  await withTempLog(async (file) => {
+    await auditCall({
+      tool: 'workspace_job_finished',
+      target: { job_id: '11111111-2222-3333-4444-555555555555', status: 'completed', code: 0, command: 'curl -H "Authorization: Bearer SECRET" https://x', argv: ['echo', 'SECRET'] },
+      durationMs: 12,
+    });
+    const raw = await fs.readFile(file, 'utf8');
+    assert.doesNotMatch(raw, /SECRET/);
+    const entry = JSON.parse(raw.trim());
+    assert.equal(entry.job_id, '11111111-2222-3333-4444-555555555555');
+    assert.equal(entry.status, 'completed');
+    assert.equal(entry.code, 0);
+    assert.equal(entry.command, undefined);
+  });
+});
+
 test('summarizeTarget truncates long values', () => {
   const summary = summarizeTarget({ path: `/${'a'.repeat(400)}`, reason: 'r'.repeat(300) });
   assert.ok(summary.path.length <= 303);

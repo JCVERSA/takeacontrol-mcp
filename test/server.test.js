@@ -399,6 +399,38 @@ test('workspace exec : ecriture directe bornee, script et commande executes, ZIP
       assert.notEqual(directRun.result.isError, true, JSON.stringify(directRun));
       assert.ok(text(directRun).includes('direct-ok'), text(directRun));
 
+      // Jobs de fond : demarrage immediat, suivi par polling, annulation.
+      const jobStart = await call('start_workspace_job', { argv: ['sh', '-c', 'sleep 1; echo job-ok'] });
+      assert.notEqual(jobStart.result.isError, true, JSON.stringify(jobStart));
+      const startedJob = JSON.parse(text(jobStart));
+      assert.equal(startedJob.status, 'running', text(jobStart));
+      assert.match(startedJob.job_id, /^[0-9a-f-]{36}$/);
+      const pollJob = async (id, wantStatus) => {
+        for (let i = 0; i < 40; i++) {
+          const got = await call('get_workspace_job', { job_id: id });
+          assert.notEqual(got.result.isError, true, JSON.stringify(got));
+          const parsed = JSON.parse(text(got));
+          if (parsed.status === wantStatus) return parsed;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        throw new Error(`job ${id} jamais passe a ${wantStatus}`);
+      };
+      const finishedJob = await pollJob(startedJob.job_id, 'completed');
+      assert.equal(finishedJob.exit_code, 0);
+      assert.ok(finishedJob.log_tail.includes('job-ok'), finishedJob.log_tail);
+
+      const listedJobs = await call('list_workspace_jobs', {});
+      assert.ok(JSON.parse(text(listedJobs)).jobs.some((j) => j.job_id === startedJob.job_id), text(listedJobs));
+
+      const slowStart = await call('start_workspace_job', { argv: ['sh', '-c', 'sleep 30'] });
+      const slowId = JSON.parse(text(slowStart)).job_id;
+      const cancelReply = await call('cancel_workspace_job', { job_id: slowId });
+      assert.notEqual(cancelReply.result.isError, true, JSON.stringify(cancelReply));
+      assert.equal((await pollJob(slowId, 'cancelled')).cancelled, true);
+
+      const unknownJob = await call('get_workspace_job', { job_id: '11111111-2222-3333-4444-555555555555' });
+      assert.equal(unknownJob.result.isError, true, 'job inexistant accepte');
+
       const traversal = await call('workspace_write_file', { path: '../evil.txt', content: 'x' });
       assert.equal(traversal.result.isError, true, 'ecriture hors workspace acceptee');
 
@@ -421,6 +453,68 @@ test('workspace exec : ecriture directe bornee, script et commande executes, ZIP
       await assert.rejects(fs.stat(path.join(ws, 'hello.js')));
       const trash = await fs.readdir(path.join(ws, '.trash'));
       assert.ok(trash.some((n) => n.endsWith('_hello.js')), `corbeille sans hello.js : ${trash}`);
+    }, { MCP_WORKSPACE_EXEC: '1', MCP_WORKSPACE_DIR: ws, MCP_ALLOWED_PATHS_FILE: rootsFile });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('MCP Tasks : un appel declare retourne un handle immediat, tasks/get rend le resultat du job', { timeout: 60_000 }, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'nebula-wstasks-'));
+  try {
+    const ws = path.join(dir, 'claude-workspace');
+    await fs.mkdir(ws, { recursive: true });
+    const rootsFile = path.join(dir, 'allowed-paths');
+    await fs.writeFile(rootsFile, `${ws}\n`);
+
+    await withServer(async (port) => {
+      const meta = { 'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } } };
+      const rpc = async (body, extraHeaders = {}) => {
+        const res = await postMcp(port, { host: 'mcp.example.com', authorization: `Bearer ${API_KEY}`, ...extraHeaders }, JSON.stringify(body));
+        assert.equal(res.status, 200, res.body.slice(0, 300));
+        return parseSseJson(res.body);
+      };
+
+      await rpc({
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2026-07-28', capabilities: {}, clientInfo: { name: 'test-tasks', version: '1' } }
+      });
+
+      const started = await rpc({
+        jsonrpc: '2.0', id: 2, method: 'tools/call',
+        params: {
+          name: 'run_workspace_command',
+          arguments: { argv: ['sh', '-c', 'sleep 2; echo tache-ok'] },
+          _meta: meta
+        }
+      }, { 'mcp-method': 'tools/call', 'mcp-name': 'run_workspace_command' });
+      // Handle de tache immediat, pas le resultat final.
+      assert.equal(started.result.resultType, 'task', JSON.stringify(started).slice(0, 400));
+      assert.equal(started.result.status, 'working');
+      assert.equal(started.result.ttlMs, null);
+      const taskId = started.result.taskId;
+      assert.match(taskId, /^[0-9a-f-]{36}$/);
+
+      let final = null;
+      for (let i = 0; i < 40 && !final; i++) {
+        const got = await rpc(
+          { jsonrpc: '2.0', id: 10 + i, method: 'tasks/get', params: { taskId, _meta: meta } },
+          { 'mcp-method': 'tasks/get', 'mcp-name': 'run_workspace_command' }
+        );
+        assert.equal(got.result.resultType, 'complete', JSON.stringify(got).slice(0, 300));
+        if (got.result.status === 'completed') final = got.result;
+        else await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      assert.ok(final, 'tache jamais terminee');
+      const resultText = final.result.content[0].text;
+      assert.ok(resultText.includes('tache-ok'), resultText);
+      assert.ok(resultText.includes('code=0'), resultText);
+
+      const unknown = await rpc(
+        { jsonrpc: '2.0', id: 99, method: 'tasks/get', params: { taskId: '11111111-2222-3333-4444-555555555555', _meta: meta } },
+        { 'mcp-method': 'tasks/get', 'mcp-name': 'run_workspace_command' }
+      );
+      assert.ok(unknown.error, `tache inconnue acceptee : ${JSON.stringify(unknown).slice(0, 300)}`);
     }, { MCP_WORKSPACE_EXEC: '1', MCP_WORKSPACE_DIR: ws, MCP_ALLOWED_PATHS_FILE: rootsFile });
   } finally {
     await fs.rm(dir, { recursive: true, force: true });

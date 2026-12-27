@@ -819,7 +819,7 @@ cmd_doctor() {
   if [ "${MODE}" = "systemd" ]; then ws_display="/var/lib/nebula-vps-mcp/workspace"; else ws_display="${TCM_WORKSPACE_DIR:-$(dirname "${APP_DIR}")/claude-workspace}"; fi
   info "Workspace dedie de l agent: ${ws_display} (page fichiers: http://127.0.0.1:$(eff_port)/workspace)"
   if [ "$(env_value MCP_WORKSPACE_EXEC "${file}")" = "1" ]; then
-    warn "Execution dans le workspace ACTIVEe (MCP_WORKSPACE_EXEC=1) : Claude peut ecrire et lancer scripts/commandes sans limite interne de delai ni de commandes dans le workspace dedie (voir SECURITY.md)."
+    warn "Execution dans le workspace ACTIVEe (MCP_WORKSPACE_EXEC=1) : Claude peut ecrire et lancer scripts/commandes sans limite interne de delai ni de commandes dans le workspace dedie, y compris en jobs de fond et taches MCP Tasks (voir SECURITY.md)."
   fi
   echo
   if [ "${fails}" -eq 0 ]; then ok "Diagnostic global : RIEN DE BLOQUANT 🎉"; else ko "${fails} problème(s) bloquant(s) à corriger."; exit 1; fi

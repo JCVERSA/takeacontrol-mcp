@@ -27,6 +27,11 @@ export function summarizeTarget(target = {}) {
   if (typeof target.reason === 'string') summary.reason = truncate(target.reason, 200);
   if (Number.isInteger(target.lines)) summary.lines = target.lines;
   if (Number.isInteger(target.contentBytes)) summary.contentBytes = target.contentBytes;
+  // Jobs de fond du workspace : identifiant et etat seulement, jamais de
+  // commande ni de sortie (la commande peut contenir des arguments libres).
+  if (typeof target.job_id === 'string') summary.job_id = truncate(target.job_id, 64);
+  if (typeof target.status === 'string') summary.status = truncate(target.status, 32);
+  if (Number.isInteger(target.code)) summary.code = target.code;
   return summary;
 }
 

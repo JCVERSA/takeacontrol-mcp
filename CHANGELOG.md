@@ -17,6 +17,18 @@
   jusqu'au bout. Le timeout socket HTTP des appels authentifiés est levé
   pour ne pas couper une exécution longue. Reste assumé : même utilisateur
   que le serveur, pas de bac à sable OS (voir SECURITY.md).
+- Jobs de fond workspace (`start_workspace_job` / `get_workspace_job` /
+  `list_workspace_jobs` / `cancel_workspace_job`, opt-in
+  `MCP_WORKSPACE_EXEC=1`) : processus détachés dont l'état et la sortie
+  sont persistés dans `workspace/.jobs/` — ils survivent aux coupures
+  client/proxy (limites claude.ai ~60 s mesurées / 240 s documentées,
+  Cloudflare 125 s) et aux redémarrages du serveur. Extension **MCP Tasks**
+  officielle (`io.modelcontextprotocol/tasks`, expérimentale, SDK 2.6.0) :
+  si le client la déclare, `run_workspace_script`/`run_workspace_command`
+  retournent un handle de tâche immédiat adossé au même job, avec store
+  durable. Capture synchrone ramenée à 60 000 octets/flux pour rester sous
+  la limite de résultat claude.ai (~150 000 caractères), processus toujours
+  non tué.
 - Approbation par chat optionnelle (`MCP_CHAT_APPROVAL=1`, désactivée par
   défaut, superviseur uniquement) : outils MCP `approve_pending_change` /
   `reject_pending_change` relayant la confirmation tapée « APPLIQUER <ID> »
