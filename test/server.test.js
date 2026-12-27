@@ -213,6 +213,11 @@ test('approbation par chat : phrase fausse refusee, phrase exacte appliquee, rej
       assert.notEqual(rej.result.isError, true, JSON.stringify(rej));
       await fs.stat(path.join(root, 'a-supprimer.txt'));
       await fs.stat(path.join(approvals, 'processed', `${ID2}.json`));
+
+      const queued = await call('request_file_change', { path: path.join(root, 'chat2.txt'), content: 'x2', reason: 'test message de validation' });
+      const queuedData = JSON.parse(queued.result.content[0].text);
+      assert.match(queuedData.message, /approve_pending_change/);
+      assert.ok(queuedData.message.includes(`APPLIQUER ${queuedData.id}`), 'message sans la phrase exacte a taper');
     }, {
       MCP_CHAT_APPROVAL: '1',
       MCP_APPROVALS_DIR: approvals,

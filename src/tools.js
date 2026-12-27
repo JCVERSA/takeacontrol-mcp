@@ -201,7 +201,13 @@ export function buildServer() {
     const existing = await fs.lstat(safe).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
     if (existing?.isSymbolicLink() || (existing && !existing.isFile())) throw new Error('Seuls les fichiers reguliers peuvent etre modifies.');
     const approval = await createApproval({ operation: 'write', path: safe, content, reason });
-    return result({ ...approval, message: 'Aucune modification effectuee. Validation locale necessaire sur le VPS.' });
+    // Le message de resultat est lu juste apres la mise en file : il doit
+    // designer la bonne voie de validation, sinon le client reste sur le
+    // terminal meme quand l'approbation par chat est activee.
+    const validationHint = CHAT_APPROVAL_ENABLED && !CHAT_APPROVAL_SYSTEMD
+      ? `Pour appliquer depuis le chat, demander a l'utilisateur de taper exactement « APPLIQUER ${approval.id} » dans la conversation, puis appeler approve_pending_change avec cet id et cette confirmation telle quelle.`
+      : 'Validation locale necessaire sur le VPS (terminal : tcm approve).';
+    return result({ ...approval, message: `Aucune modification effectuee. ${validationHint}` });
   }));
 
   server.registerTool('request_file_removal', {
@@ -212,7 +218,10 @@ export function buildServer() {
     const stat = await fs.lstat(safe);
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Seuls les fichiers reguliers peuvent etre retires.');
     const approval = await createApproval({ operation: 'remove', path: safe, reason });
-    return result({ ...approval, message: 'Aucun fichier retire. Validation locale necessaire. La validation deplace le fichier en sauvegarde.' });
+    const validationHint = CHAT_APPROVAL_ENABLED && !CHAT_APPROVAL_SYSTEMD
+      ? `Pour appliquer depuis le chat, demander a l'utilisateur de taper exactement « APPLIQUER ${approval.id} » dans la conversation, puis appeler approve_pending_change avec cet id et cette confirmation telle quelle.`
+      : 'Validation locale necessaire (terminal : tcm approve).';
+    return result({ ...approval, message: `Aucun fichier retire. ${validationHint} La validation deplace le fichier en sauvegarde, pas en destruction.` });
   }));
 
   server.registerTool('list_pending_file_changes', {
