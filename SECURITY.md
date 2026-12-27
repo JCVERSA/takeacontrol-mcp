@@ -7,7 +7,8 @@
 - Privileged systemd actions pass through a root-owned helper with a root-owned service allowlist.
 - The fixed read-only `docker ps` diagnostic passes through a separate root-owned helper with a hardcoded command and ignored arguments, so the service user never gets Docker socket (root-equivalent) access.
 - File roots are explicit; common credential filenames and private-key suffixes are denied.
+- Every MCP tool call is appended to a local JSON-lines audit log (tool, target summary, outcome, duration). File contents, user confirmations and the API key are never logged. Audit write failures never break a tool call.
 - File writes/removals are staged as pending requests and require a separate root CLI approval with a visible diff and typed confirmation.
 - Approved removals are backed up rather than permanently deleted.
 
-This reduces risk but does not make remote administration risk-free. Use a unique API key, narrow path/service allowlists, monitor journal logs, and disconnect the connector when not needed.
+This reduces risk but does not make remote administration risk-free. Use a unique API key, rotate it if exposed (procedure in README.md, section « Rotation de la clé API »), keep path/service allowlists narrow, monitor journal and audit logs, and disconnect the connector when not needed.

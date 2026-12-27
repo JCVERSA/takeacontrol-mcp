@@ -134,9 +134,53 @@ sudo journalctl -u nebula-vps-mcp -n 100 --no-pager
 sudo systemctl restart nebula-vps-mcp
 \`\`\`
 
+### Journal d'audit des appels MCP
+
+Chaque appel d'outil est ajouté au journal local `/var/lib/nebula-vps-mcp/audit.log`
+(une ligne JSON par appel : heure, outil, cible résumée — chemin, service,
+diagnostic — résultat `ok`/`error`, durée). Le contenu des fichiers, la
+confirmation utilisateur et la clé API ne sont jamais journalisés. Le chemin
+est réglable via `MCP_AUDIT_LOG_FILE` dans `/etc/nebula-vps-mcp/.env`.
+
+\`\`\`bash
+sudo tail -f /var/lib/nebula-vps-mcp/audit.log
+sudo jq -c 'select(.result == "error")' /var/lib/nebula-vps-mcp/audit.log
+\`\`\`
+
+Le fichier grossit à chaque appel : prévois une rotation (par exemple
+logrotate sur `/var/lib/nebula-vps-mcp/audit.log`, ou copie horodatée suivie
+d'une troncature par l'opérateur local).
+
+### Rotation de la clé API
+
+À faire immédiatement si la clé passe dans un journal, un chat ou un dépôt,
+et régulièrement par hygiène. La rotation invalide l'ancienne clé dès le
+redémarrage du service.
+
+\`\`\`bash
+# 1. Générer la nouvelle clé (64 caractères hexadécimaux)
+openssl rand -hex 32
+
+# 2. Remplacer MCP_API_KEY dans la configuration du service
+sudo nano /etc/nebula-vps-mcp/.env
+
+# 3. Redémarrer le service
+sudo systemctl restart nebula-vps-mcp
+
+# 4. Vérifier la santé locale
+curl http://127.0.0.1:8787/health
+
+# 5. Mettre à jour le connecteur dans Claude (Settings → Connectors →
+#    Nebula VPS) avec la nouvelle valeur Authorization: Bearer.
+\`\`\`
+
+Si la clé est compromise, déconnecte d'abord le connecteur Claude (ou coupe
+le service par `sudo systemctl stop nebula-vps-mcp`), puis effectue la
+rotation ci-dessus avant de reconnecter.
+
 ## Sécurité
 
-- Garde la clé API secrète et fais-la tourner si elle est exposée.
+- Garde la clé API secrète et fais-la tourner si elle est exposée (voir « Rotation de la clé API » plus haut).
 - N'expose jamais directement le port 8787.
 - Garde les racines et services autorisés aussi restreints que possible.
 - Ne donne pas au compte nebula-mcp un shell ou un accès root.

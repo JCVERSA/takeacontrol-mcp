@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { runFixed } from './commands.js';
+import { auditCall } from './audit.js';
 import { assertAllowedService, getAllowedRoots, resolveAllowedPath } from './security.js';
 
 function envPositiveInt(name, fallback) {
@@ -22,8 +23,16 @@ function fail(error) {
   const text = `Erreur : ${error instanceof Error ? error.message : String(error)}`;
   return { content: [{ type: 'text', text }], isError: true };
 }
-async function safeTool(fn) {
-  try { return await fn(); } catch (error) { return fail(error); }
+async function safeTool(tool, target, fn) {
+  const startedAt = Date.now();
+  try {
+    const value = await fn();
+    await auditCall({ tool, target, durationMs: Date.now() - startedAt });
+    return value;
+  } catch (error) {
+    await auditCall({ tool, target, error: error instanceof Error ? error.message : String(error), durationMs: Date.now() - startedAt });
+    return fail(error);
+  }
 }
 async function createApproval(payload) {
   await fs.mkdir(approvalsDir, { recursive: true, mode: 0o700 });
@@ -40,7 +49,7 @@ export function buildServer() {
   server.registerTool('server_overview', {
     description: 'Affiche l’etat general du VPS : OS, uptime, CPU, charge et memoire. Lecture seule.',
     inputSchema: z.object({})
-  }, async () => safeTool(async () => result({
+  }, async () => safeTool('server_overview', {}, async () => result({
     hostname: os.hostname(), platform: `${os.type()} ${os.release()}`, architecture: os.arch(),
     uptimeSeconds: os.uptime(), cpuCores: os.cpus().length,
     loadAverage: os.loadavg(), memory: {
@@ -52,12 +61,12 @@ export function buildServer() {
   server.registerTool('disk_usage', {
     description: 'Affiche l’utilisation des disques et systèmes de fichiers. Lecture seule.',
     inputSchema: z.object({})
-  }, async () => safeTool(async () => result(await runFixed('/usr/bin/df', ['-hT', '-x', 'tmpfs', '-x', 'devtmpfs']))));
+  }, async () => safeTool('disk_usage', {}, async () => result(await runFixed('/usr/bin/df', ['-hT', '-x', 'tmpfs', '-x', 'devtmpfs']))));
 
   server.registerTool('run_diagnostic', {
     description: 'Execute un diagnostic predefini. Aucun shell libre ni argument arbitraire.',
     inputSchema: z.object({ diagnostic: z.enum(['memory', 'uptime', 'failed_services', 'processes', 'docker']) })
-  }, async ({ diagnostic }) => safeTool(async () => {
+  }, async ({ diagnostic }) => safeTool('run_diagnostic', { diagnostic }, async () => {
     const commands = {
       memory: ['/usr/bin/free', ['-h']],
       uptime: ['/usr/bin/uptime', []],
@@ -74,7 +83,7 @@ export function buildServer() {
   server.registerTool('list_system_services', {
     description: 'Liste les unites systemd, y compris celles qui sont arretees. Lecture seule.',
     inputSchema: z.object({ filter: z.string().max(80).optional() })
-  }, async ({ filter }) => safeTool(async () => {
+  }, async ({ filter }) => safeTool('list_system_services', { filter }, async () => {
     const raw = await runFixed('/usr/bin/systemctl', ['list-units', '--type=service', '--all', '--no-pager', '--no-legend']);
     const lines = raw.split('\n').filter(Boolean);
     const filtered = filter ? lines.filter((line) => line.toLowerCase().includes(filter.toLowerCase())) : lines;
@@ -88,7 +97,7 @@ export function buildServer() {
       action: z.enum(['status', 'start', 'stop', 'restart']),
       user_confirmation: z.string().optional()
     })
-  }, async ({ service, action, user_confirmation }) => safeTool(async () => {
+  }, async ({ service, action, user_confirmation }) => safeTool('service_action', { service, action }, async () => {
     await assertAllowedService(service);
     if (action !== 'status') {
       const expected = `CONFIRMER ${action.toUpperCase()} ${service}`;
@@ -101,7 +110,7 @@ export function buildServer() {
   server.registerTool('service_logs', {
     description: 'Lit les journaux systemd d’un service explicitement autorise. Lecture seule.',
     inputSchema: z.object({ service: z.string().min(1).max(128), lines: z.number().int().min(1).max(MAX_LOG_LINES).default(100) })
-  }, async ({ service, lines }) => safeTool(async () => {
+  }, async ({ service, lines }) => safeTool('service_logs', { service, lines }, async () => {
     await assertAllowedService(service);
     return result(await runFixed('/usr/bin/journalctl', ['--no-pager', '--output=short-iso', '-u', service, '-n', String(lines)], { timeout: 15000 }));
   }));
@@ -109,12 +118,12 @@ export function buildServer() {
   server.registerTool('list_allowed_roots', {
     description: 'Affiche les racines de fichiers que le MCP est autorise a consulter.',
     inputSchema: z.object({})
-  }, async () => safeTool(async () => result(await getAllowedRoots())));
+  }, async () => safeTool('list_allowed_roots', {}, async () => result(await getAllowedRoots())));
 
   server.registerTool('list_directory', {
     description: 'Liste un dossier dans les racines autorisees. Les liens symboliques et fichiers sensibles ne sont pas exposes.',
     inputSchema: z.object({ path: z.string().min(1).max(1024) })
-  }, async ({ path: requestedPath }) => safeTool(async () => {
+  }, async ({ path: requestedPath }) => safeTool('list_directory', { path: requestedPath }, async () => {
     const safe = await resolveAllowedPath(requestedPath);
     const entries = await fs.readdir(safe, { withFileTypes: true });
     const output = [];
@@ -131,7 +140,7 @@ export function buildServer() {
   server.registerTool('read_file', {
     description: 'Lit un fichier texte dans les racines autorisees. Les fichiers de secrets et fichiers trop volumineux sont bloques.',
     inputSchema: z.object({ path: z.string().min(1).max(1024) })
-  }, async ({ path: requestedPath }) => safeTool(async () => {
+  }, async ({ path: requestedPath }) => safeTool('read_file', { path: requestedPath }, async () => {
     const safe = await resolveAllowedPath(requestedPath);
     const stat = await fs.stat(safe);
     if (!stat.isFile()) throw new Error('Le chemin ne correspond pas a un fichier.');
@@ -144,7 +153,7 @@ export function buildServer() {
   server.registerTool('git_status', {
     description: 'Affiche git status dans un depot autorise. Ne modifie rien.',
     inputSchema: z.object({ path: z.string().min(1).max(1024) })
-  }, async ({ path: requestedPath }) => safeTool(async () => {
+  }, async ({ path: requestedPath }) => safeTool('git_status', { path: requestedPath }, async () => {
     const safe = await resolveAllowedPath(requestedPath);
     const stat = await fs.stat(safe);
     if (!stat.isDirectory()) throw new Error('Le chemin doit etre un dossier de depot.');
@@ -154,7 +163,7 @@ export function buildServer() {
   server.registerTool('request_file_change', {
     description: 'Prepare une creation ou modification de fichier. Ne change rien directement : l’application exige une validation locale sur le VPS via nebula-mcp-approve.',
     inputSchema: z.object({ path: z.string().min(1).max(1024), content: z.string().max(MAX_FILE_BYTES), reason: z.string().min(5).max(500) })
-  }, async ({ path: requestedPath, content, reason }) => safeTool(async () => {
+  }, async ({ path: requestedPath, content, reason }) => safeTool('request_file_change', { path: requestedPath, reason, contentBytes: Buffer.byteLength(content, 'utf8') }, async () => {
     if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) throw new Error(`Contenu trop volumineux (limite ${MAX_FILE_BYTES} octets).`);
     const safe = await resolveAllowedPath(requestedPath, { mustExist: false });
     const existing = await fs.lstat(safe).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
@@ -166,7 +175,7 @@ export function buildServer() {
   server.registerTool('request_file_removal', {
     description: 'Prepare la suppression d’un fichier. Le fichier sera place en sauvegarde lors de la validation locale, pas detruit directement.',
     inputSchema: z.object({ path: z.string().min(1).max(1024), reason: z.string().min(5).max(500) })
-  }, async ({ path: requestedPath, reason }) => safeTool(async () => {
+  }, async ({ path: requestedPath, reason }) => safeTool('request_file_removal', { path: requestedPath, reason }, async () => {
     const safe = await resolveAllowedPath(requestedPath);
     const stat = await fs.lstat(safe);
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Seuls les fichiers reguliers peuvent etre retires.');
@@ -177,7 +186,7 @@ export function buildServer() {
   server.registerTool('list_pending_file_changes', {
     description: 'Liste les demandes de modifications en attente de validation locale sur le VPS.',
     inputSchema: z.object({})
-  }, async () => safeTool(async () => {
+  }, async () => safeTool('list_pending_file_changes', {}, async () => {
     await fs.mkdir(approvalsDir, { recursive: true, mode: 0o700 });
     const names = (await fs.readdir(approvalsDir)).filter((name) => name.endsWith('.json')).slice(0, 500);
     const now = Date.now();

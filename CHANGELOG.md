@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Security
+- Journal d'audit local des appels MCP (JSON par ligne : outil, cible
+  resumée, résultat, durée — sans contenus, confirmations ni clé API) dans
+  `/var/lib/nebula-vps-mcp/audit.log`, et procédure documentée de rotation
+  de la clé API dans le README.
 - Dependances reproductibles : `package-lock.json` commite, installation par
   `npm ci --ignore-scripts` (plus d'installation root non figee).
 - Fichiers d'environnement bloques dans toutes leurs variantes (.env.*,

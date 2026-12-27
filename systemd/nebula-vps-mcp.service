@@ -27,7 +27,10 @@ LockPersonality=true
 RestrictNamespaces=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
-ReadWritePaths=/var/lib/nebula-vps-mcp/approvals
+# État du service : approvals/ (demandes) et audit.log (journal des appels MCP).
+# Les sous-répertoires root (backups/, approvals/processed/) restent inaccessibles
+# au service grâce à leurs permissions 0700.
+ReadWritePaths=/var/lib/nebula-vps-mcp
 
 [Install]
 WantedBy=multi-user.target

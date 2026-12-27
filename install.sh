@@ -37,7 +37,10 @@ if getent group systemd-journal >/dev/null 2>&1; then usermod -aG systemd-journa
 if getent group adm >/dev/null 2>&1; then usermod -aG adm nebula-mcp; fi
 
 install -d -o root -g nebula-mcp -m 0750 "$APP_DIR" "$ETC_DIR"
-install -d -o nebula-mcp -g nebula-mcp -m 0700 "$STATE_DIR/approvals"
+install -d -o nebula-mcp -g nebula-mcp -m 0700 "$STATE_DIR" "$STATE_DIR/approvals"
+if [[ ! -f "$STATE_DIR/audit.log" ]]; then
+  install -o nebula-mcp -g nebula-mcp -m 0600 /dev/null "$STATE_DIR/audit.log"
+fi
 install -d -o root -g root -m 0700 "$STATE_DIR/backups" "$STATE_DIR/approvals/processed"
 
 # Copier les sources sans ecraser la configuration locale existante.
