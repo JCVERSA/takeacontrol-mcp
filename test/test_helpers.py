@@ -225,6 +225,7 @@ class ApproveCloneLayoutTest(unittest.TestCase):
     def run_approve(self, script, *args):
         return subprocess.run(
             [sys.executable, str(script), *args],
+            stdin=subprocess.DEVNULL,
             capture_output=True, text=True, timeout=30,
         )
 
@@ -246,6 +247,37 @@ class ApproveCloneLayoutTest(unittest.TestCase):
         result = self.run_approve(script, 'list')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('sudo', result.stderr)
+
+
+    def test_approve_tolerates_missing_configured_root(self):
+        # Reproduit le sandbox : allowed-paths contient une racine absente
+        # (/var/www) en plus de la vraie racine du test. Avant le correctif,
+        # roots() plantait en traceback sur resolve(strict=True).
+        roots_file = self.repo / 'data' / 'allowed-paths'
+        roots_file.write_text(roots_file.read_text(encoding='utf-8') + '\n/var/www\n', encoding='utf-8')
+        # La demande de test est un retrait : la cible doit exister pour
+        # passer validate_target (comme /srv dans le cas reel).
+        request = json.loads((self.pending / f'{self.request_id}.json').read_text(encoding='utf-8'))
+        pathlib.Path(request['path']).write_text('contenu de test', encoding='utf-8')
+        script = self.repo / 'scripts' / 'nebula-mcp-approve'
+        # stdin sur DEVNULL : la validation du chemin doit passer, puis
+        # refus explicite « validation interactive obligatoire ».
+        result = self.run_approve(script, 'approve', self.request_id)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('validation interactive obligatoire', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+
+
+class ApproveRootsTest(unittest.TestCase):
+    def test_missing_roots_are_skipped_not_fatal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            real = base / 'real'
+            real.mkdir()
+            roots_file = base / 'allowed-paths'
+            roots_file.write_text(f'{real}\n/var/www\n# commentaire\n\n', encoding='utf-8')
+            with mock.patch.object(approve, 'ROOTS_FILE', roots_file):
+                self.assertEqual(approve.roots(), [real.resolve()])
 
 
 if __name__ == '__main__':

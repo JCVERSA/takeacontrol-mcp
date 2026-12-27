@@ -31,6 +31,10 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- CLI d'approbation : une racine autorisée configurée mais absente de la
+  machine (ex. `/var/www` dans un sandbox) faisait planter `approve` en
+  traceback ; les racines absentes sont désormais ignorées, et un fichier
+  de racines introuvable donne une erreur explicite sans rien appliquer.
 - Diagnostic Docker : une sortie vide (`docker ps` OK, aucun conteneur
   démarré) est désormais expliquée explicitement au lieu du
   « (aucune sortie) » générique, pour éviter l'ambiguïté côté client MCP.

@@ -47,11 +47,18 @@ def die(message, code=2):
 
 def roots():
     result = []
-    for raw in ROOTS_FILE.read_text(encoding='utf-8').splitlines():
+    try:
+        lines = ROOTS_FILE.read_text(encoding='utf-8').splitlines()
+    except FileNotFoundError:
+        die(f'fichier de racines autorisees introuvable: {ROOTS_FILE}')
+    for raw in lines:
         raw = raw.strip()
         if not raw or raw.startswith('#'):
             continue
-        p = pathlib.Path(raw).resolve(strict=True)
+        try:
+            p = pathlib.Path(raw).resolve(strict=True)
+        except OSError:
+            continue  # racine configuree mais absente de cette machine : ignoree, pas un crash
         if p.is_dir():
             result.append(p)
     return result
@@ -74,7 +81,10 @@ def validate_target(raw, must_exist):
     lexical_root = next((r for r in allowed if lexical == r or r in lexical.parents), None)
     if lexical_root is None:
         die('chemin hors des racines autorisees')
-    parent = lexical.parent.resolve(strict=True)
+    try:
+        parent = lexical.parent.resolve(strict=True)
+    except OSError:
+        die('repertoire parent introuvable')
     if not any(parent == r or r in parent.parents for r in allowed):
         die('le parent reel sort des racines autorisees')
     if lexical.exists() or lexical.is_symlink():
