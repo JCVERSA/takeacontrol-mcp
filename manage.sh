@@ -286,6 +286,7 @@ rss_mb() { awk '/^VmRSS:/{print int($2/1024)}' "/proc/$1/status" 2>/dev/null || 
 load_supervisor_env() {
   local key val
   for key in MCP_PUBLIC_HOST MCP_API_KEY MCP_HOST MCP_PORT MCP_PATH MCP_RATE_LIMIT_PER_MINUTE MCP_MAX_FILE_BYTES MCP_MAX_LOG_LINES; do
+    unset "${key}"
     val="$(env_value "${key}" "${LOCAL_ENV_FILE}")"
     [ -n "${val}" ] && export "${key}=${val}"
   done
@@ -314,6 +315,11 @@ cmd__supervise() {
   trap on_sup_term TERM INT
   local failures=0 restarts=0 started rc runtime delay oomk
   while [ "${SUP_STOP}" -eq 0 ]; do
+    # Recharge le .env à chaque relance : une correction faite pendant un
+    # crash-loop (ex. hôte public corrigé après un update) est prise en
+    # compte au cycle suivant, sans intervention manuelle.
+    load_supervisor_env
+    heap="$(heap_mb)"
     started="$(date +%s)"
     node --max-old-space-size="${heap}" src/index.js >> "${LOG_FILE}" 2>&1 &
     NODE_CHILD=$!
@@ -390,7 +396,21 @@ cmd_start() {
   local foreign; foreign="$(foreign_pidfile_pid)"
   [ -z "${foreign}" ] || die "Le PID ${foreign} du fichier ${SUPERVISOR_PID_FILE} est vivant mais ce n'est pas notre superviseur : jamais signalé automatiquement. Vérifie-le, puis supprime le fichier PID si besoin."
   local existing; existing="$(supervisor_pid)"
-  if [ -n "${existing}" ]; then warn "Déjà en cours (superviseur PID ${existing}). Utilise tcm restart."; return 0; fi
+  if [ -n "${existing}" ]; then
+    local healthy=0 tries=0
+    while [ "${tries}" -lt 3 ]; do
+      [ "$(http_code "http://127.0.0.1:$(eff_port)/health")" != "000" ] && { healthy=1; break; }
+      sleep 2; tries=$(( tries + 1 ))
+    done
+    if [ "${healthy}" -eq 1 ]; then
+      warn "Déjà en cours (superviseur PID ${existing})."
+      print_mcp_urls
+      return 0
+    fi
+    warn "Superviseur présent (PID ${existing}) mais serveur injoignable (crash-loop ou config modifiée ?) — redémarrage du superviseur pour recharger la configuration…"
+    cmd_stop >/dev/null 2>&1 || true
+    [ -z "$(supervisor_pid)" ] || die "Le superviseur ${existing} ne s'est pas arrêté — inspecte avec: tcm status, puis tcm stop."
+  fi
   init_supervisor_data
   [ -f "${LOCAL_ENV_FILE}" ] || ensure_local_env
   mkdir -p "${DATA_DIR}"

@@ -80,6 +80,32 @@ done
 [ -n "${RESTARTED}" ] || fail "le superviseur n'a pas redémarré le node après SIGKILL"
 echo "   node redémarré automatiquement: ${CHILD1} -> ${RESTARTED}"
 
+echo "== .env cassé pendant un crash-loop : correction sans intervention, le superviseur se répare =="
+sed -i 's|^MCP_PUBLIC_HOST=.*|MCP_PUBLIC_HOST=https://bad.example.com/|' "${APP}/.env"
+kill -9 "${RESTARTED}" 2>/dev/null || fail "kill -9 (2e) impossible"
+sleep 4
+bash ./manage.sh env set MCP_PUBLIC_HOST mcp.example.com >/dev/null || fail "env set correctif"
+HEALED=""
+for _ in $(seq 1 45); do
+  sleep 1
+  NEW_CHILD="$(cat "${APP}/data/tcm-node.pid" 2>/dev/null || true)"
+  if [ -n "${NEW_CHILD}" ] && [ "${NEW_CHILD}" != "${RESTARTED}" ] && [ -d "/proc/${NEW_CHILD}" ]; then
+    CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${PORT}/health")"
+    if [ "${CODE}" = "200" ]; then HEALED="${NEW_CHILD}"; break; fi
+  fi
+done
+[ -n "${HEALED}" ] || fail "le superviseur ne s'est pas réparé après correction du .env en plein crash-loop"
+echo "   réparé automatiquement: ${RESTARTED} -> ${HEALED}"
+
+echo "== tcm start converge sur un superviseur en crash-loop =="
+sed -i 's|^MCP_PUBLIC_HOST=.*|MCP_PUBLIC_HOST=https://bad.example.com/|' "${APP}/.env"
+kill -9 "${HEALED}" 2>/dev/null || fail "kill -9 (3e) impossible"
+sleep 3
+bash ./manage.sh env set MCP_PUBLIC_HOST mcp.example.com >/dev/null || fail "env set correctif (2)"
+bash ./manage.sh start > "${TMP}/start2.log" 2>&1 || { cat "${TMP}/start2.log"; fail "tcm start convergent a échoué"; }
+CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${PORT}/health")"
+[ "${CODE}" = "200" ] || fail "health inattendu après start convergent: ${CODE}"
+
 echo "== tcm stop =="
 bash ./manage.sh stop >/dev/null 2>&1 || fail "tcm stop a échoué"
 for _ in $(seq 1 10); do

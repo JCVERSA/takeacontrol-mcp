@@ -31,6 +31,10 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- Le superviseur recharge le `.env` à chaque relance du serveur et
+  `tcm start` converge : si un superviseur tourne mais que le serveur est
+  injoignable (crash-loop, config corrigée entre-temps), il est redémarré
+  au lieu d'un simple « déjà en cours » bloquant.
 - `MCP_PUBLIC_HOST` est normalisé par le manager (une URL complète collée
   comme `https://mon-hote/...` devient le hostname nu attendu par le
   serveur) ; la fin de l'assistant `tcm env`, de `tcm install` et de
