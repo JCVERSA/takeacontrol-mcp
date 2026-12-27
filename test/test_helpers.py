@@ -7,7 +7,10 @@ pour le helper systemctl.
 import importlib.machinery
 import importlib.util
 import json
+import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -185,6 +188,64 @@ class DockerHelperTest(unittest.TestCase):
     def test_missing_docker_binary_reported(self):
         with mock.patch.object(docker_helper.subprocess, 'run', side_effect=FileNotFoundError):
             self.assertEqual(docker_helper.main(), 1)
+
+
+class ApproveCloneLayoutTest(unittest.TestCase):
+    """Mode clone/superviseur : executable depuis le depot, sans root.
+
+    Le .env a la racine du clone bascule les chemins vers data/ (comme
+    manage.sh) ; hors clone, la disposition systemd exige toujours sudo.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = pathlib.Path(self.tmp.name)
+        self.repo = base / 'repo'
+        (self.repo / 'scripts').mkdir(parents=True)
+        shutil.copy2(ROOT / 'scripts' / 'nebula-mcp-approve',
+                     self.repo / 'scripts' / 'nebula-mcp-approve')
+        (self.repo / '.env').write_text('MCP_PUBLIC_HOST=mcp.example.com\n', encoding='utf-8')
+        self.pending = self.repo / 'data' / 'approvals'
+        self.pending.mkdir(parents=True)
+        root = base / 'allowed'
+        root.mkdir()
+        (self.repo / 'data' / 'allowed-paths').write_text(f'{root}\n', encoding='utf-8')
+        self.request_id = str(uuid.uuid4())
+        (self.pending / f'{self.request_id}.json').write_text(json.dumps({
+            'id': self.request_id,
+            'operation': 'remove',
+            'path': str(root / 'test.txt'),
+            'reason': 'test clone',
+            'expiresAt': int(time.time() * 1000) + 3_600_000,
+        }), encoding='utf-8')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_approve(self, script, *args):
+        return subprocess.run(
+            [sys.executable, str(script), *args],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def test_clone_list_and_reject_without_root(self):
+        script = self.repo / 'scripts' / 'nebula-mcp-approve'
+        listed = self.run_approve(script, 'list')
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn(self.request_id, listed.stdout)
+        rejected = self.run_approve(script, 'reject', self.request_id)
+        self.assertEqual(rejected.returncode, 0, rejected.stderr)
+        self.assertTrue((self.pending / 'processed' / f'{self.request_id}.json').exists())
+
+    @unittest.skipUnless(hasattr(os, 'geteuid') and os.geteuid() != 0, 'uniquement hors root')
+    def test_systemd_layout_still_requires_root(self):
+        bindir = pathlib.Path(self.tmp.name) / 'bin'
+        bindir.mkdir()
+        script = bindir / 'nebula-mcp-approve'
+        shutil.copy2(ROOT / 'scripts' / 'nebula-mcp-approve', script)
+        result = self.run_approve(script, 'list')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('sudo', result.stderr)
 
 
 if __name__ == '__main__':

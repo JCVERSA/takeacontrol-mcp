@@ -31,6 +31,12 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- CLI d'approbation (`nebula-mcp-approve`) utilisable en mode
+  clone/superviseur : lancé depuis le dépôt, il vise `data/approvals`
+  (sans root, avec confirmation tapée) au lieu des chemins systemd codés
+  en dur ; hors clone, l'exigence root et les chemins `/var/lib/...` sont
+  inchangés. Sans ce correctif, impossible d'approuver une demande mise
+  en file dans un sandbox.
 - Diagnostic Docker en mode superviseur/sandbox : le helper root
   `/usr/local/sbin/nebula-mcp-docker` n'existe qu'en installation systemd ;
   repli sans sudo sur le CLI docker du même utilisateur (mêmes arguments

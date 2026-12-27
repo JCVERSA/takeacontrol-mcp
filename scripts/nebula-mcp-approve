@@ -9,11 +9,25 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
-PENDING = pathlib.Path('/var/lib/nebula-vps-mcp/approvals')
-BACKUPS = pathlib.Path('/var/lib/nebula-vps-mcp/backups')
+# Deux dispositions de chemins, comme pour le serveur (manage.sh) :
+# - systemd (defaut) : /var/lib/nebula-vps-mcp/..., /etc/nebula-vps-mcp/...,
+#   execution root obligatoire (copie installee par install.sh).
+# - clone/superviseur : si un .env existe a la racine du depot, les demandes
+#   sont dans data/approvals (TCM_DATA_DIR pour changer), sans root : meme
+#   utilisateur que le serveur superviseur, confirmation interactive exigee.
+# MCP_APPROVALS_DIR / MCP_ALLOWED_PATHS_FILE / MCP_BACKUPS_DIR /
+# MCP_APPROVALS_AUDIT_LOG, si presentes dans l'environnement, priment.
+_REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+_CLONE_DATA = None
+if (_REPO_ROOT / '.env').is_file():
+    _CLONE_DATA = pathlib.Path(os.environ.get('TCM_DATA_DIR') or str(_REPO_ROOT / 'data'))
+
+PENDING = pathlib.Path(os.environ.get('MCP_APPROVALS_DIR') or (str(_CLONE_DATA / 'approvals') if _CLONE_DATA else '/var/lib/nebula-vps-mcp/approvals'))
+BACKUPS = pathlib.Path(os.environ.get('MCP_BACKUPS_DIR') or str(PENDING.parent / 'backups'))
 DONE = PENDING / 'processed'
-ROOTS_FILE = pathlib.Path('/etc/nebula-vps-mcp/allowed-paths')
-AUDIT = pathlib.Path('/var/log/nebula-vps-mcp-approvals.log')
+ROOTS_FILE = pathlib.Path(os.environ.get('MCP_ALLOWED_PATHS_FILE') or (str(_CLONE_DATA / 'allowed-paths') if _CLONE_DATA else '/etc/nebula-vps-mcp/allowed-paths'))
+AUDIT = pathlib.Path(os.environ.get('MCP_APPROVALS_AUDIT_LOG') or ('/var/log/nebula-vps-mcp-approvals.log' if _CLONE_DATA is None else str(_CLONE_DATA / 'approvals.log')))
+SYSTEMD_LAYOUT = _CLONE_DATA is None and not os.environ.get('MCP_APPROVALS_DIR') and not os.environ.get('MCP_ALLOWED_PATHS_FILE')
 MAX_BYTES = 262144
 BLOCKED = {'.env', '.env.local', '.env.production', '.npmrc', '.pypirc', 'id_rsa', 'id_ed25519', 'authorized_keys', 'known_hosts', 'credentials.json', 'service-account.json'}
 
@@ -189,7 +203,7 @@ def reject(identifier):
 
 
 def main():
-    if os.geteuid() != 0:
+    if SYSTEMD_LAYOUT and os.geteuid() != 0:
         die('executer avec sudo')
     if len(sys.argv) == 2 and sys.argv[1] == 'list':
         list_items()
@@ -200,7 +214,7 @@ def main():
     elif len(sys.argv) == 3 and sys.argv[1] == 'reject':
         reject(sys.argv[2])
     else:
-        print('Usage: sudo nebula-mcp-approve list|show ID|approve ID|reject ID')
+        print('Usage: ' + ('sudo ' if SYSTEMD_LAYOUT else '') + 'nebula-mcp-approve list|show ID|approve ID|reject ID')
         raise SystemExit(2)
 
 

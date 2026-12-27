@@ -117,6 +117,8 @@ sudo nebula-mcp-approve approve ID_DE_LA_DEMANDE   # tape exactement : APPLIQUER
 sudo nebula-mcp-approve reject ID_DE_LA_DEMANDE    # pour rejeter
 ```
 
+En mode superviseur/conteneur (sandbox), pas de root ni de `/var/lib/...` : depuis la racine du clone, `./scripts/nebula-mcp-approve list` (mêmes sous-commandes) lit les demandes dans `data/approvals` et les sauvegardes dans `data/backups`, avec la même confirmation tapée.
+
 Les versions précédentes sont sauvegardées dans le dossier de backups de l'état du service ; chaque décision est journalisée dans `/var/log/nebula-vps-mcp-approvals.log` (mode systemd).
 
 ## Configuration
