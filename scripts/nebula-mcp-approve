@@ -1,0 +1,193 @@
+#!/usr/bin/python3
+import difflib
+import json
+import os
+import pathlib
+import shutil
+import stat
+import sys
+import tempfile
+from datetime import datetime, timezone
+
+PENDING = pathlib.Path('/var/lib/nebula-vps-mcp/approvals')
+BACKUPS = pathlib.Path('/var/lib/nebula-vps-mcp/backups')
+DONE = PENDING / 'processed'
+ROOTS_FILE = pathlib.Path('/etc/nebula-vps-mcp/allowed-paths')
+AUDIT = pathlib.Path('/var/log/nebula-vps-mcp-approvals.log')
+MAX_BYTES = 262144
+BLOCKED = {'.env', '.env.local', '.env.production', '.npmrc', '.pypirc', 'id_rsa', 'id_ed25519', 'authorized_keys', 'known_hosts', 'credentials.json', 'service-account.json'}
+
+
+def die(message, code=2):
+    print(f'Erreur: {message}', file=sys.stderr)
+    raise SystemExit(code)
+
+
+def roots():
+    result = []
+    for raw in ROOTS_FILE.read_text(encoding='utf-8').splitlines():
+        raw = raw.strip()
+        if not raw or raw.startswith('#'):
+            continue
+        p = pathlib.Path(raw).resolve(strict=True)
+        if p.is_dir():
+            result.append(p)
+    return result
+
+
+def validate_target(raw, must_exist):
+    p = pathlib.Path(raw)
+    if not p.is_absolute():
+        die('le chemin doit etre absolu')
+    lexical = pathlib.Path(os.path.abspath(p))
+    if lexical.name.lower() in BLOCKED or lexical.suffix.lower() in {'.pem', '.key', '.p12', '.pfx'}:
+        die('chemin sensible refuse')
+    if any(part.lower() in {'.ssh', '.gnupg', '.aws', 'secrets'} for part in lexical.parts):
+        die('repertoire sensible refuse')
+    allowed = roots()
+    lexical_root = next((r for r in allowed if lexical == r or r in lexical.parents), None)
+    if lexical_root is None:
+        die('chemin hors des racines autorisees')
+    parent = lexical.parent.resolve(strict=True)
+    if not any(parent == r or r in parent.parents for r in allowed):
+        die('le parent reel sort des racines autorisees')
+    if lexical.exists() or lexical.is_symlink():
+        if lexical.is_symlink():
+            die('lien symbolique refuse')
+        real = lexical.resolve(strict=True)
+        if not any(real == r or r in real.parents for r in allowed):
+            die('chemin reel hors des racines autorisees')
+        if must_exist and not real.is_file():
+            die('seuls les fichiers reguliers sont acceptes')
+    elif must_exist:
+        die('fichier introuvable')
+    return lexical
+
+
+def load_request(identifier):
+    if not identifier or any(ch not in '0123456789abcdef-' for ch in identifier.lower()) or len(identifier) != 36:
+        die('identifiant invalide')
+    file = PENDING / f'{identifier}.json'
+    try:
+        data = json.loads(file.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        die('demande introuvable ou deja traitee')
+    if int(data.get('expiresAt', 0)) < int(datetime.now().timestamp() * 1000):
+        die('demande expiree')
+    if data.get('operation') not in {'write', 'remove'}:
+        die('operation inconnue')
+    data['_file'] = file
+    return data
+
+
+def list_items():
+    PENDING.mkdir(parents=True, exist_ok=True)
+    for file in sorted(PENDING.glob('*.json')):
+        try:
+            item = json.loads(file.read_text(encoding='utf-8'))
+            print(f"{item.get('id')}  {item.get('operation')}  {item.get('path')}  [{item.get('reason', '')}]")
+        except Exception:
+            print(f'{file.name}  [fichier illisible]')
+
+
+def show(identifier):
+    item = load_request(identifier)
+    print(f"ID: {item['id']}\nOperation: {item['operation']}\nChemin: {item['path']}\nMotif: {item.get('reason', '')}\nExpire: {datetime.fromtimestamp(item['expiresAt']/1000, timezone.utc).isoformat()}")
+    if item['operation'] == 'write':
+        target = pathlib.Path(item['path'])
+        old = target.read_text(encoding='utf-8', errors='replace').splitlines() if target.exists() else []
+        new = str(item.get('content', '')).splitlines()
+        print('\n'.join(difflib.unified_diff(old, new, fromfile='version-actuelle', tofile='version-proposee', lineterm='')))
+    else:
+        print('\nLe fichier sera deplace dans le dossier de sauvegarde. Il ne sera pas detruit definitivement.')
+
+
+def backup_target(target):
+    if not target.exists():
+        return None
+    BACKUPS.mkdir(parents=True, exist_ok=True, mode=0o700)
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    name = f'{stamp}_{target.name}'
+    dest = BACKUPS / name
+    counter = 1
+    while dest.exists():
+        dest = BACKUPS / f'{stamp}_{counter}_{target.name}'
+        counter += 1
+    if target.is_symlink() or not target.is_file():
+        die('seuls les fichiers reguliers peuvent etre sauvegardes')
+    shutil.copy2(target, dest)
+    return dest
+
+
+def approve(identifier):
+    item = load_request(identifier)
+    target = validate_target(item['path'], must_exist=item['operation'] == 'remove')
+    print(f"Demande: {item['operation']} {target}\nMotif: {item.get('reason', '')}")
+    if item['operation'] == 'write':
+        content = item.get('content')
+        if not isinstance(content, str) or len(content.encode('utf-8')) > MAX_BYTES:
+            die('contenu invalide ou trop volumineux')
+        current = target.read_text(encoding='utf-8', errors='replace').splitlines() if target.exists() else []
+        proposed = content.splitlines()
+        print('\n'.join(difflib.unified_diff(current, proposed, fromfile='actuel', tofile='nouveau', lineterm='')))
+    if not sys.stdin.isatty():
+        die('validation interactive obligatoire; relancer depuis un terminal')
+    phrase = f"APPLIQUER {identifier}"
+    answer = input(f"\nTape exactement « {phrase} » pour confirmer: ").strip()
+    if answer != phrase:
+        die('confirmation incorrecte; aucune modification effectuee', 1)
+
+    BACKUPS.mkdir(parents=True, exist_ok=True, mode=0o700)
+    backup = backup_target(target)
+    if item['operation'] == 'write':
+        mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
+        fd, temp_name = tempfile.mkstemp(prefix='.nebula-mcp-', dir=str(target.parent))
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                stream.write(item['content'])
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(temp_name, mode)
+            os.replace(temp_name, target)
+        finally:
+            if os.path.exists(temp_name):
+                os.unlink(temp_name)
+        action_result = f'fichier ecrit; sauvegarde={backup or "aucune (nouveau fichier)"}'
+    else:
+        if backup is None:
+            die('fichier absent')
+        target.unlink()
+        action_result = f'fichier retire; sauvegarde={backup}'
+
+    DONE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    shutil.move(str(item['_file']), DONE / item['_file'].name)
+    with AUDIT.open('a', encoding='utf-8') as log:
+        log.write(json.dumps({'time': datetime.now(timezone.utc).isoformat(), 'id': identifier, 'operation': item['operation'], 'path': str(target), 'result': action_result}) + '\n')
+    print(f'OK: {action_result}')
+
+
+def reject(identifier):
+    item = load_request(identifier)
+    DONE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    shutil.move(str(item['_file']), DONE / item['_file'].name)
+    print('Demande rejetee. Aucun fichier modifie.')
+
+
+def main():
+    if os.geteuid() != 0:
+        die('executer avec sudo')
+    if len(sys.argv) == 2 and sys.argv[1] == 'list':
+        list_items()
+    elif len(sys.argv) == 3 and sys.argv[1] == 'show':
+        show(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'approve':
+        approve(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'reject':
+        reject(sys.argv[2])
+    else:
+        print('Usage: sudo nebula-mcp-approve list|show ID|approve ID|reject ID')
+        raise SystemExit(2)
+
+
+if __name__ == '__main__':
+    main()
