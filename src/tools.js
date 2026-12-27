@@ -7,15 +7,20 @@ import * as z from 'zod/v4';
 import { runFixed } from './commands.js';
 import { assertAllowedService, getAllowedRoots, resolveAllowedPath } from './security.js';
 
-const MAX_FILE_BYTES = Number(process.env.MCP_MAX_FILE_BYTES || 262144);
-const MAX_LOG_LINES = Number(process.env.MCP_MAX_LOG_LINES || 200);
+function envPositiveInt(name, fallback) {
+  const value = Number(process.env[name]);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+const MAX_FILE_BYTES = envPositiveInt('MCP_MAX_FILE_BYTES', 262144);
+const MAX_LOG_LINES = envPositiveInt('MCP_MAX_LOG_LINES', 200);
 const approvalsDir = process.env.MCP_APPROVALS_DIR || '/var/lib/nebula-vps-mcp/approvals';
 
 function result(value) {
   return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] };
 }
 function fail(error) {
-  return result(`Erreur : ${error instanceof Error ? error.message : String(error)}`);
+  const text = `Erreur : ${error instanceof Error ? error.message : String(error)}`;
+  return { content: [{ type: 'text', text }], isError: true };
 }
 async function safeTool(fn) {
   try { return await fn(); } catch (error) { return fail(error); }
@@ -58,7 +63,9 @@ export function buildServer() {
       uptime: ['/usr/bin/uptime', []],
       failed_services: ['/usr/bin/systemctl', ['--failed', '--no-pager', '--no-legend']],
       processes: ['/usr/bin/ps', ['-eo', 'pid,ppid,user,%cpu,%mem,comm', '--sort=-%cpu']],
-      docker: ['/usr/bin/docker', ['ps', '--no-trunc', '--format', '{{.Names}}\t{{.Status}}\t{{.Ports}}']]
+      // Via le helper root a commande fixe : pas d'acces au socket Docker
+      // pour le user du service (le groupe docker equivaut a root sur l'hote).
+      docker: ['/usr/bin/sudo', ['-n', '/usr/local/sbin/nebula-mcp-docker']]
     };
     const [binary, args] = commands[diagnostic];
     return result(await runFixed(binary, args, { timeout: 15000 }));
@@ -172,13 +179,21 @@ export function buildServer() {
     inputSchema: z.object({})
   }, async () => safeTool(async () => {
     await fs.mkdir(approvalsDir, { recursive: true, mode: 0o700 });
-    const names = (await fs.readdir(approvalsDir)).filter((name) => name.endsWith('.json')).slice(0, 50);
+    const names = (await fs.readdir(approvalsDir)).filter((name) => name.endsWith('.json')).slice(0, 500);
+    const now = Date.now();
     const items = [];
     for (const name of names) {
       const item = JSON.parse(await fs.readFile(path.join(approvalsDir, name), 'utf8'));
-      items.push({ id: item.id, operation: item.operation, path: item.path, reason: item.reason, expiresAt: item.expiresAt });
+      if (typeof item.expiresAt === 'number' && item.expiresAt <= now) {
+        // Demande expiree : l'approbateur local la rejetterait de toute facon.
+        // Purge opportuniste pour ne pas accumuler de fichiers morts.
+        await fs.unlink(path.join(approvalsDir, name)).catch(() => {});
+        continue;
+      }
+      items.push({ createdAt: item.createdAt, id: item.id, operation: item.operation, path: item.path, reason: item.reason, expiresAt: item.expiresAt });
     }
-    return result(items);
+    items.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    return result(items.slice(0, 50).map(({ createdAt, ...item }) => item));
   }));
 
   return server;

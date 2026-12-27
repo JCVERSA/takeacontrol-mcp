@@ -73,8 +73,9 @@ cd "$APP_DIR"
 npm ci --omit=dev --no-audit --no-fund --ignore-scripts
 
 install -o root -g root -m 0755 "$ROOT_DIR/scripts/nebula-mcp-systemctl" /usr/local/sbin/nebula-mcp-systemctl
+install -o root -g root -m 0755 "$ROOT_DIR/scripts/nebula-mcp-docker" /usr/local/sbin/nebula-mcp-docker
 install -o root -g root -m 0755 "$ROOT_DIR/scripts/nebula-mcp-approve" /usr/local/bin/nebula-mcp-approve
-printf '%s\n' 'nebula-mcp ALL=(root) NOPASSWD: /usr/local/sbin/nebula-mcp-systemctl' > /etc/sudoers.d/nebula-vps-mcp
+printf '%s\n' 'nebula-mcp ALL=(root) NOPASSWD: /usr/local/sbin/nebula-mcp-systemctl, /usr/local/sbin/nebula-mcp-docker' > /etc/sudoers.d/nebula-vps-mcp
 chmod 0440 /etc/sudoers.d/nebula-vps-mcp
 visudo -cf /etc/sudoers.d/nebula-vps-mcp >/dev/null
 

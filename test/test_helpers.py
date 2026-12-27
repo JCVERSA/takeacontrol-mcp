@@ -29,6 +29,7 @@ def load_module(name, filename):
 
 approve = load_module('nebula_mcp_approve', 'nebula-mcp-approve')
 systemctl = load_module('nebula_mcp_systemctl', 'nebula-mcp-systemctl')
+docker_helper = load_module('nebula_mcp_docker', 'nebula-mcp-docker')
 
 
 class ApproveValidateTargetTest(unittest.TestCase):
@@ -116,6 +117,18 @@ class ApproveValidateTargetTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             approve.load_request('../etc/passwd')
 
+    def test_list_items_hides_expired_requests(self):
+        valid = self._write_request(int(time.time() * 1000) + 60_000)
+        expired = self._write_request(int(time.time() * 1000) - 1000)
+        import io
+        from contextlib import redirect_stdout
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            approve.list_items()
+        self.assertIn(valid, output.getvalue())
+        self.assertNotIn(expired, output.getvalue())
+
 
 class SystemctlHelperTest(unittest.TestCase):
     def setUp(self):
@@ -152,6 +165,26 @@ class SystemctlHelperTest(unittest.TestCase):
         with mock.patch.object(sys, 'argv', ['nebula-mcp-systemctl', 'reload', 'svc-a.service']), \
                 self.assertRaises(SystemExit):
             systemctl.main()
+
+
+class DockerHelperTest(unittest.TestCase):
+    def test_fixed_command_ignores_caller_arguments(self):
+        result = types.SimpleNamespace(returncode=0, stdout='conteneur ok', stderr='')
+        with mock.patch.object(sys, 'argv', ['nebula-mcp-docker', 'rm', '-rf', '/']), \
+                mock.patch.object(docker_helper.subprocess, 'run', return_value=result) as run:
+            code = docker_helper.main()
+        self.assertEqual(code, 0)
+        command = run.call_args[0][0]
+        self.assertEqual(command[:3], ['/usr/bin/docker', 'ps', '--no-trunc'])
+
+    def test_nonzero_exit_code_is_propagated(self):
+        result = types.SimpleNamespace(returncode=1, stdout='', stderr='permission denied')
+        with mock.patch.object(docker_helper.subprocess, 'run', return_value=result):
+            self.assertEqual(docker_helper.main(), 1)
+
+    def test_missing_docker_binary_reported(self):
+        with mock.patch.object(docker_helper.subprocess, 'run', side_effect=FileNotFoundError):
+            self.assertEqual(docker_helper.main(), 1)
 
 
 if __name__ == '__main__':

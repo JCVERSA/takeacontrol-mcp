@@ -94,9 +94,12 @@ def load_request(identifier):
 
 def list_items():
     PENDING.mkdir(parents=True, exist_ok=True)
+    now_ms = int(datetime.now().timestamp() * 1000)
     for file in sorted(PENDING.glob('*.json')):
         try:
             item = json.loads(file.read_text(encoding='utf-8'))
+            if int(item.get('expiresAt', 0)) < now_ms:
+                continue
             print(f"{item.get('id')}  {item.get('operation')}  {item.get('path')}  [{item.get('reason', '')}]")
         except Exception:
             print(f'{file.name}  [fichier illisible]')

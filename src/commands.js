@@ -13,9 +13,11 @@ export async function runFixed(binary, args, { timeout = 12000, maxBuffer = 1024
     });
     return (result.stdout || '').trim() || '(aucune sortie)';
   } catch (error) {
+    // Un code de sortie non nul est un échec : ne jamais le déguiser en sortie
+    // normale. Le message conserve un extrait borné de la sortie pour le diagnostic.
     const out = [error.stdout, error.stderr].filter(Boolean).join('\n').trim();
-    if (out) return out;
     if (error.code === 'ENOENT') throw new Error(`Commande absente : ${binary}`);
-    throw new Error(`Commande echouee (${error.code ?? error.signal ?? 'erreur'}).`);
+    const detail = error.code ?? error.signal ?? 'erreur';
+    throw new Error(out ? `Commande echouee (${detail}) : ${out.slice(0, 1000)}` : `Commande echouee (${detail}).`);
   }
 }

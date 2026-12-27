@@ -1,3 +1,5 @@
+// Dev local uniquement : en production systemd fournit les variables via
+// EnvironmentFile, et dotenv n'écrase jamais une variable déjà définie.
 import 'dotenv/config';
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
@@ -20,6 +22,7 @@ if (apiKey.length < 40 || apiKey === 'REPLACE_WITH_A_LONG_RANDOM_SECRET') {
 }
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('MCP_PORT invalide.');
 if (!mcpPath.startsWith('/') || mcpPath.includes('..')) throw new Error('MCP_PATH invalide.');
+if (!Number.isInteger(rateLimit) || rateLimit < 1) throw new Error('MCP_RATE_LIMIT_PER_MINUTE invalide.');
 
 const expectedToken = Buffer.from(apiKey, 'utf8');
 const requests = [];
@@ -85,7 +88,8 @@ httpServer.listen(port, host, () => {
 
 async function shutdown(signal) {
   console.error(`[nebula-vps-mcp] ${signal}: shutting down`);
-  httpServer.close();
+  httpServer.closeIdleConnections?.();
+  await new Promise((resolve) => httpServer.close(() => resolve()));
   await handler.close().catch(() => {});
   process.exit(0);
 }

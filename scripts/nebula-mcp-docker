@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+"""Helper root pour le diagnostic Docker du MCP.
+
+Commande unique et figée (docker ps en lecture seule) : les arguments
+reçus sont ignorés. Évite de donner accès au socket Docker — équivalent
+root sur l'hôte — au user non privilégié du service MCP.
+"""
+import subprocess
+import sys
+
+COMMAND = ['/usr/bin/docker', 'ps', '--no-trunc', '--format', '{{.Names}}\t{{.Status}}\t{{.Ports}}']
+
+
+def main():
+    try:
+        result = subprocess.run(COMMAND, text=True, capture_output=True, timeout=15)
+    except FileNotFoundError:
+        print('Erreur: docker introuvable', file=sys.stderr)
+        return 1
+    except subprocess.TimeoutExpired:
+        print('Erreur: delai depasse', file=sys.stderr)
+        return 124
+    output = (result.stdout + '\n' + result.stderr).strip()
+    if output:
+        print(output)
+    return result.returncode
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
