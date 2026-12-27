@@ -1,224 +1,265 @@
-# Nebula VPS MCP
+# Nebula VPS MCP — `tcm`
 
-Connecteur MCP distant pour administrer un VPS Debian 12 depuis **Claude Web**, publié par ton **Cloudflare Tunnel existant**.
+[![CI](https://github.com/JCVERSA/takeacontrol-mcp/actions/workflows/ci.yml/badge.svg?branch=arena%2F65178950-takeacontrol-mcp)](https://github.com/JCVERSA/takeacontrol-mcp/actions/workflows/ci.yml)
+[![Node](https://img.shields.io/badge/Node-%3E%3D%2022-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-Dépôt : https://github.com/JCVERSA/takeacontrol-mcp
+**Administre ton VPS Debian depuis Claude Web** — supervision, services systemd bornés, lecture de fichiers en racines autorisées, et modifications de fichiers uniquement après validation locale en SSH avec diff visible et sauvegarde. Un seul dépôt, une seule commande : `tcm`.
 
-## Fonctionnalités
+[Features](#features) · [Quick Start](#quick-start) · [MCP Tools](#mcp-tools) · [Configuration](#configuration) · [Manage](#manage-your-installation) · [Security](#security) · [Development](#development)
 
-- Supervision CPU, mémoire, uptime et stockage.
-- Diagnostics prédéfinis : mémoire, uptime, services en échec, processus et Docker.
-- Lecture des services systemd, état, démarrage, arrêt, redémarrage et journaux pour les unités explicitement autorisées.
-- Navigation et lecture des fichiers dans des racines explicitement autorisées.
-- Consultation de l'état Git d'un dépôt.
-- Modifications et retraits de fichiers préparés par Claude, mais appliqués seulement après validation interactive locale en SSH avec affichage du diff et sauvegarde.
+## Features
 
-Aucun outil de shell arbitraire n'est exposé. Le serveur fonctionne sous un compte système non privilégié. Les opérations systemd passent par un helper root avec liste d'autorisation.
+- **Aucun shell arbitraire exposé.** Les 13 outils MCP sont des lectures fixes (supervision, diagnostics prédéfinis, journaux) ou passent par des helpers root à commande fixe et liste d'autorisation.
+- **Écritures différées.** Claude prépare les modifications/suppressions ; rien n'est appliqué sans validation SSH locale (`nebula-mcp-approve`) avec diff affiché, confirmation tapée et sauvegarde horodatée.
+- **Authentification stricte.** Clé API Bearer longue comparée en temps constant, contrôle du Host public et de l'Origin, rate-limit, service sur loopback derrière ton tunnel Cloudflare existant.
+- **Journal d'audit local.** Chaque appel d'outil est journalisé (outil, cible, résultat, durée) — jamais de contenu de fichier, de confirmation ni de clé.
+- **Anti-OOM intégré.** Pour survivre aux conteneurs serrés : heap V8 plafonnée selon le plafond mémoire du cgroup, `MALLOC_ARENA_MAX=2`, superviseur à redémarrage borné, watchdog cron avec verrous anti-double-démarrage (patterns nebula-p/ncrafto).
+- **Deux modes, une commande.** systemd sur VPS classique, superviseur détaché dans un conteneur/sandbox sans systemd — détectés automatiquement, pilotés par le même `tcm`.
 
-## Installation rapide
+## Quick Start
 
-### En une ligne (VPS systemd ou conteneur/sandbox)
+### 1. Install
 
-\`\`\`bash
+> ⚠️ `github.com/JCVERSA/takeacontrol-mcp` est le seul dépôt officiel de `tcm`. N'installe pas `tcm` depuis un fork lookalike et n'exécute que les commandes de ce README.
+
+Linux (VPS **et** conteneur/sandbox) :
+
+```
 curl -fsSL "https://raw.githubusercontent.com/JCVERSA/takeacontrol-mcp/arena/65178950-takeacontrol-mcp/scripts/install.sh" | sh
-\`\`\`
+```
 
-En interactif (assistant de configuration à la fin) :
+En interactif (recommandé — assistant de configuration à la fin) :
 
-\`\`\`bash
+```
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/JCVERSA/takeacontrol-mcp/arena/65178950-takeacontrol-mcp/scripts/install.sh)"
-\`\`\`
+```
 
-L'installateur est idempotent (le relancer met à jour) : il installe Node.js 22 si besoin (root + apt), clone la branche `arena/65178950-takeacontrol-mcp` (`TCM_BRANCH=main` pour la branche de production), installe les dépendances avec un heap plafonné, crée la commande **`tcm`**, puis détecte l'environnement :
+L'installeur est **idempotent** : le relancer met à jour l'installation. Il installe Node.js 22 si nécessaire (root + apt uniquement), clone la branche `arena/65178950-takeacontrol-mcp` (`TCM_BRANCH=main` pour la branche de production), installe les dépendances avec un heap plafonné et crée la commande `tcm` disponible partout.
 
-- **systemd présent** : délègue à l'installateur systemd historique ci-dessous (service sur `127.0.0.1:8787`, config dans `/etc/nebula-vps-mcp/`).
-- **Conteneur/sandbox sans systemd** : mode superviseur dans le clone — `.env` local, données dans `./data/`, superviseur détaché avec redémarrage borné et watchdog cron. Aucun Docker-in-Docker requis.
+Prérequis non-root (conteneur utilisateur) : `git`, `curl`, Node.js ≥ 22 et Python 3 (helpers d'approbation) déjà présents.
 
-Ensuite : `tcm env` (hôte public), `tcm doctor`, `tcm start`. La clé API générée est à conserver dans un gestionnaire de mots de passe (`tcm env get MCP_API_KEY --reveal`).
+### 2. Configure the public host
 
-### Manager `tcm`
+```
+tcm env set MCP_PUBLIC_HOST mcp.ton-domaine.com
+```
 
-| Commande | Rôle |
-|---|---|
-| `tcm install` | (Ré)installe dépendances, commande `tcm` et données selon le mode |
-| `tcm update` | Verrou anti-batch → `git pull --ff-only` → deps → restart |
-| `tcm start/stop/restart` | Cycle de vie (systemd ou superviseur) |
-| `tcm status` | Processus, RAM vs plafond cgroup, santé locale/publique, audit |
-| `tcm logs [filtre]` | Logs en direct (journal systemd ou `data/tcm.log` + `watchdog.log`) |
-| `tcm env [list\|get\|set\|unset]` | Configuration (assistant interactif, secrets masqués) |
-| `tcm doctor` | Diagnostic complet, avec preuve de la protection anti-OOM active |
-| `tcm clean` | Purge demandes expirées, verrous périmés, temporaires |
-| `tcm watchdog` | Relance si arrêté (pour cron, `* * * * *`) |
+L'installeur a généré une clé API aléatoire et l'a écrite dans la configuration (`.env` du clone en mode conteneur, `/etc/nebula-vps-mcp/.env` en mode systemd). Récupère-la — et seulement en local, jamais dans un chat ou un dépôt :
 
-Protection anti-OOM (portée de nebula-p) : heap V8 plafonnée selon la limite mémoire du cgroup (`--max-old-space-size`), `MALLOC_ARENA_MAX=2`, superviseur qui redémarre le serveur à backoff borné en journalisant chaque sortie (y compris les OOM-kills du kernel, détectés via `memory.events`), watchdog cron avec verrou anti-double-démarrage.
+```
+tcm env get MCP_API_KEY --reveal
+```
 
-### Installation systemd manuelle (classique)
+Conserve-la dans un gestionnaire de mots de passe. L'assistant complet (hôte, port, régénération de clé) : `tcm env`.
 
-Prérequis : Debian 12, Node.js 22 ou plus, npm, systemd, sudo, openssl, Python 3 et cloudflared déjà installé/connecté.
+### 3. Start
 
-\`\`\`bash
-git clone https://github.com/JCVERSA/takeacontrol-mcp.git
-cd takeacontrol-mcp
-sudo ./install.sh
-\`\`\`
+```
+tcm start
+tcm doctor
+```
 
-L'installateur demande le hostname public, par exemple mcp.ton-domaine.com, génère une clé API aléatoire et démarre le service sur 127.0.0.1:8787.
+Le serveur écoute sur le port **8787** (endpoint `/mcp`, santé sur `/health`) : sur `127.0.0.1` en mode systemd, sur `0.0.0.0` dans le conteneur en mode superviseur (publication de port) — voir [Configuration](#configuration).
 
-## Cloudflare Tunnel
+### 4. Publish with a Cloudflare Tunnel
 
-Dans le tunnel existant, ajoute une route **Published application** :
+Dans ton tunnel existant, ajoute une route **Published application** :
 
 | Champ | Valeur |
 |---|---|
-| Hostname | mcp.ton-domaine.com |
-| Service | http://127.0.0.1:8787 |
+| Hostname | `mcp.ton-domaine.com` |
+| Service | `http://127.0.0.1:8787` |
 
-N'ouvre pas le port 8787 sur Internet. En mode systemd, le serveur écoute seulement sur loopback. En mode superviseur/conteneur, il écoute sur `0.0.0.0` dans le conteneur (pour être joignable via une publication de port ou un tunnel latéral) : ne publie le port que si nécessaire — l'authentification Bearer et le contrôle Host/Origin restent obligatoires dans les deux modes.
+N'ouvre jamais le port 8787 directement sur Internet. Vérifie ensuite :
 
-- Santé locale : curl http://127.0.0.1:8787/health
-- Santé publique : curl https://mcp.ton-domaine.com/health
-- Endpoint MCP : https://mcp.ton-domaine.com/mcp
+```
+curl http://127.0.0.1:8787/health
+curl https://mcp.ton-domaine.com/health
+```
 
-## Configurer les accès
-
-### Racines de fichiers
-
-\`\`\`bash
-sudo nano /etc/nebula-vps-mcp/allowed-paths
-\`\`\`
-
-Une racine autorisée par ligne. Commence par des chemins précis comme /opt/mes-projets, /srv ou /var/www. Évite / et /root. Les secrets usuels (.env, clés privées, .ssh, credentials) sont bloqués.
-
-### Services systemd
-
-Repère les noms réels :
-
-\`\`\`bash
-systemctl list-units --type=service --all --no-pager
-\`\`\`
-
-Puis ajoute uniquement les services que Claude peut gérer :
-
-\`\`\`bash
-sudo nano /etc/nebula-vps-mcp/services.allow
-\`\`\`
-
-Exemples à adapter : cloudflared.service, nv.service, ncraft.service.
-
-Redémarre le MCP après toute modification de configuration :
-
-\`\`\`bash
-sudo systemctl restart nebula-vps-mcp
-\`\`\`
-
-## Connecter Claude Web
+### 5. Connect Claude Web
 
 Dans **Claude → Settings → Connectors → Add → Custom connector** :
 
-- Nom : Nebula VPS
-- URL : https://mcp.ton-domaine.com/mcp
-- Authentification : API key
-- En-tête : Authorization: Bearer
-- Valeur : la clé générée par l'installateur
+- Nom : `Nebula VPS`
+- URL : `https://mcp.ton-domaine.com/mcp`
+- Authentification : API key — en-tête `Authorization: Bearer`, valeur : la clé générée à l'étape 2
 
-Active le connecteur uniquement dans les conversations où tu veux administrer ton VPS. Demande une confirmation explicite avant toute action qui modifie l'état d'un service.
+Active le connecteur uniquement dans les conversations où tu veux administrer le VPS. Demande une confirmation explicite à Claude avant toute action qui modifie l'état d'un service ou prépare un changement de fichier.
 
-## Valider une modification de fichier
+## MCP Tools
 
-Claude ne modifie pas directement les fichiers. Il crée une demande en attente. Depuis une session SSH :
+| Outil | Rôle |
+|---|---|
+| `server_overview` | OS, uptime, CPU, charge, mémoire (lecture seule) |
+| `disk_usage` | Utilisation des disques et systèmes de fichiers |
+| `run_diagnostic` | Diagnostic prédéfini : `memory`, `uptime`, `failed_services`, `processes`, `docker` |
+| `list_system_services` | Liste les unités systemd (filtre optionnel) |
+| `service_action` | `status`/`start`/`stop`/`restart` d'un service **autorisé** (confirmation littérale requise pour les actions) |
+| `service_logs` | Journaux d'un service autorisé (≤ 200 lignes) |
+| `list_allowed_roots` | Racines de fichiers consultables |
+| `list_directory` | Lister un répertoire autorisé (symlinks et sensibles masqués) |
+| `read_file` | Lire un fichier non sensible (≤ 256 Ko, binaires refusés) |
+| `git_status` | `git status` en lecture seule dans un dépôt autorisé |
+| `request_file_change` | Préparer une création/modification (approbation SSH requise) |
+| `request_file_removal` | Préparer un retrait (sauvegardé à l'approbation, jamais détruit) |
+| `list_pending_file_changes` | Demandes en attente (les expirées > 24 h sont purgées) |
 
-\`\`\`bash
+Valider une demande préparée, depuis une session SSH :
+
+```bash
 sudo nebula-mcp-approve list
 sudo nebula-mcp-approve show ID_DE_LA_DEMANDE
-sudo nebula-mcp-approve approve ID_DE_LA_DEMANDE
-\`\`\`
+sudo nebula-mcp-approve approve ID_DE_LA_DEMANDE   # tape exactement : APPLIQUER <ID>
+sudo nebula-mcp-approve reject ID_DE_LA_DEMANDE    # pour rejeter
+```
 
-La commande approve affiche le diff et exige de saisir exactement APPLIQUER <ID>. Les versions précédentes sont sauvegardées dans /var/lib/nebula-vps-mcp/backups/. Une suppression validée déplace le fichier vers les sauvegardes au lieu de le détruire définitivement.
+Les versions précédentes sont sauvegardées dans le dossier de backups de l'état du service ; chaque décision est journalisée dans `/var/log/nebula-vps-mcp-approvals.log` (mode systemd).
 
-Pour rejeter :
+## Configuration
 
-\`\`\`bash
-sudo nebula-mcp-approve reject ID_DE_LA_DEMANDE
-\`\`\`
+| Variable | Rôle | Défaut (exemple) |
+|---|---|---|
+| `MCP_PUBLIC_HOST` | Hôte public exact du connecteur (sans `https://`) | `mcp.example.com` |
+| `MCP_PORT` | Port d'écoute | `8787` |
+| `MCP_HOST` | Interface d'écoute (`127.0.0.1` systemd, `0.0.0.0` conteneur) | selon mode |
+| `MCP_PATH` | Chemin de l'endpoint MCP | `/mcp` |
+| `MCP_API_KEY` | Clé Bearer (≥ 40 caractères, générée à l'installation) | — |
+| `MCP_ALLOWED_PATHS_FILE` | Racines fichiers autorisées (1 par ligne) | `/etc/nebula-vps-mcp/allowed-paths` ou `data/allowed-paths` |
+| `MCP_ALLOWED_SERVICES_FILE` | Services systemd autorisés (1 par ligne) | `/etc/nebula-vps-mcp/services.allow` ou `data/services.allow` |
+| `MCP_APPROVALS_DIR` | Demandes de modification en attente | `…/approvals` |
+| `MCP_AUDIT_LOG_FILE` | Journal d'audit des appels MCP | `…/audit.log` |
+| `MCP_MAX_FILE_BYTES` / `MCP_MAX_LOG_LINES` | Bornes de lecture | `262144` / `200` |
+| `MCP_RATE_LIMIT_PER_MINUTE` | Limite de requêtes | `120` |
+| `TCM_MODE` | `auto` / `systemd` / `supervisor` | `auto` |
+| `TCM_BRANCH` | Branche installée/mise à jour | `arena/65178950-takeacontrol-mcp` |
+| `TCM_HEAP_MB` | Heap V8 forcée (Mo) | déduite du cgroup, sinon 256 |
 
-Les demandes expirent après 24 heures.
+Commence par des racines précises (`/opt/mes-projets`, `/srv`, `/var/www`) — évite `/` et `/root` : les secrets usuels (`.env*`, clés privées, `.ssh`, credentials…) sont bloqués, mais une racine large expose plus de surface. Repère les vrais noms d'unités avec `systemctl list-units --type=service --all --no-pager`, puis n'autorise que les services que Claude a le droit de piloter. Redémarre après tout changement : `tcm restart`.
 
-## Outils MCP
+## Manage Your Installation
 
-| Outil | Fonction |
+Vérifie la version installée sans démarrer le service :
+
+```
+tcm version
+```
+
+### Update
+
+```
+tcm update
+```
+
+`tcm update` pose un verrou anti-batch, fait un `git pull --ff-only` (un clone avec des changements locaux est préservé, jamais écrasé), réinstalle les dépendances à heap plafonné, puis redémarre. Si `tcm update` est indisponible ou échoue, relance simplement la [commande d'installation](#1-install) — elle est idempotente.
+
+Commandes quotidiennes du manager :
+
+| Commande | Rôle |
 |---|---|
-| server_overview | CPU, RAM, OS, uptime |
-| disk_usage | Stockage |
-| run_diagnostic | Diagnostic prédéfini |
-| list_system_services | Liste systemd |
-| service_action | Statut/start/stop/restart d'un service autorisé |
-| service_logs | Journaux d'un service autorisé |
-| list_allowed_roots | Racines autorisées |
-| list_directory | Parcourir un répertoire autorisé |
-| read_file | Lire un fichier non sensible |
-| git_status | État Git en lecture seule |
-| request_file_change | Préparer une modification soumise à approbation |
-| request_file_removal | Préparer un retrait sauvegardé |
-| list_pending_file_changes | Voir les demandes en attente |
+| `tcm start / stop / restart` | Cycle de vie (service systemd ou superviseur détaché) |
+| `tcm status` | Processus, RAM vs plafond cgroup, santé locale/publique, audit, disque |
+| `tcm logs [filtre]` | Logs en direct, éventuellement filtrés (`tcm logs error`) |
+| `tcm env [list\|get\|set\|unset]` | Configuration — secrets masqués sauf `get --reveal` |
+| `tcm doctor` | Diagnostic complet (Node, clé, hôte, RAM/OOM, heap active…) |
+| `tcm clean` | Purge demandes expirées, verrous périmés, temporaires |
+| `tcm watchdog` | Relance si arrêté — pour cron (`* * * * * …/tcm watchdog`) |
 
-## Exploitation
+### Troubleshoot
 
-\`\`\`bash
-sudo systemctl status nebula-vps-mcp
-sudo journalctl -u nebula-vps-mcp -n 100 --no-pager
-sudo systemctl restart nebula-vps-mcp
-\`\`\`
+Pour un problème après installation, lance le diagnostic et joins sa sortie à ton [rapport de bug](https://github.com/JCVERSA/takeacontrol-mcp/issues) — il ne contient aucun secret (la clé n'y figure qu'en longueur) :
 
-### Journal d'audit des appels MCP
+```
+tcm doctor
+tcm status
+tcm logs
+```
 
-Chaque appel d'outil est ajouté au journal local `/var/lib/nebula-vps-mcp/audit.log`
-(une ligne JSON par appel : heure, outil, cible résumée — chemin, service,
-diagnostic — résultat `ok`/`error`, durée). Le contenu des fichiers, la
-confirmation utilisateur et la clé API ne sont jamais journalisés. Le chemin
-est réglable via `MCP_AUDIT_LOG_FILE` dans `/etc/nebula-vps-mcp/.env`.
+En mode systemd, ajoute `sudo journalctl -u nebula-vps-mcp -n 100 --no-pager`. Si le serveur est arrêté après un OOM-kill, `tcm watchdog` (cron) ou `tcm start` le relance ; `tcm status` affiche le compteur d'OOM-kills du kernel.
 
-\`\`\`bash
+### Audit log
+
+Chaque appel d'outil est ajouté au journal local (une ligne JSON : heure, outil, cible résumée, résultat, durée) — `/var/lib/nebula-vps-mcp/audit.log` en mode systemd, `./data/audit.log` en mode superviseur.
+
+```bash
 sudo tail -f /var/lib/nebula-vps-mcp/audit.log
 sudo jq -c 'select(.result == "error")' /var/lib/nebula-vps-mcp/audit.log
-\`\`\`
+```
 
-Le fichier grossit à chaque appel : prévois une rotation (par exemple
-logrotate sur `/var/lib/nebula-vps-mcp/audit.log`, ou copie horodatée suivie
-d'une troncature par l'opérateur local).
+Le fichier grossit à chaque appel : prévois une rotation (logrotate, ou copie horodatée + troncature par l'opérateur local). Les demandes de modification approuvables ont leur propre journal : `/var/log/nebula-vps-mcp-approvals.log`.
 
-### Rotation de la clé API
+### Rotate the API key
 
-À faire immédiatement si la clé passe dans un journal, un chat ou un dépôt,
-et régulièrement par hygiène. La rotation invalide l'ancienne clé dès le
-redémarrage du service.
+À faire immédiatement si la clé passe dans un journal, un chat ou un dépôt, et régulièrement par hygiène. La rotation invalide l'ancienne clé dès le redémarrage :
 
-\`\`\`bash
-# 1. Générer la nouvelle clé (64 caractères hexadécimaux)
-openssl rand -hex 32
+```bash
+openssl rand -hex 32                       # 1. nouvelle clé
+tcm env set MCP_API_KEY <nouvelle-clé>     # 2. l'enregistrer
+tcm restart                                # 3. redémarrer (+ curl /health)
+# 4. mettre à jour le connecteur Claude avec la nouvelle valeur Bearer
+```
 
-# 2. Remplacer MCP_API_KEY dans la configuration du service
-sudo nano /etc/nebula-vps-mcp/.env
+Si la clé est compromise, déconnecte d'abord le connecteur Claude (ou `tcm stop`), puis seulement effectue la rotation avant de reconnecter.
 
-# 3. Redémarrer le service
-sudo systemctl restart nebula-vps-mcp
+### Uninstall
 
-# 4. Vérifier la santé locale
-curl http://127.0.0.1:8787/health
+Arrête tout (`tcm stop`) et déconnecte le connecteur Claude avant de désinstaller.
 
-# 5. Mettre à jour le connecteur dans Claude (Settings → Connectors →
-#    Nebula VPS) avec la nouvelle valeur Authorization: Bearer.
-\`\`\`
+**Supprime**
 
-Si la clé est compromise, déconnecte d'abord le connecteur Claude (ou coupe
-le service par `sudo systemctl stop nebula-vps-mcp`), puis effectue la
-rotation ci-dessus avant de reconnecter.
+- La commande `tcm` et, selon le mode, l'installation du clone
+- Mode systemd : le service, la sudoers, les helpers root (`nebula-mcp-systemctl`, `nebula-mcp-docker`, `nebula-mcp-approve` dans `/usr/local/bin`)
 
-## Sécurité
+```bash
+# Mode systemd
+sudo systemctl disable --now nebula-vps-mcp
+sudo rm /etc/systemd/system/nebula-vps-mcp.service /etc/sudoers.d/nebula-vps-mcp \
+        /usr/local/sbin/nebula-mcp-systemctl /usr/local/sbin/nebula-mcp-docker \
+        /usr/local/bin/nebula-mcp-approve /usr/local/bin/tcm
+sudo systemctl daemon-reload
+# Optionnel (config, clé et données perdus) :
+sudo rm -rf /opt/nebula-vps-mcp /etc/nebula-vps-mcp /var/lib/nebula-vps-mcp
 
-- Garde la clé API secrète et fais-la tourner si elle est exposée (voir « Rotation de la clé API » plus haut).
-- N'expose jamais directement le port 8787.
-- Garde les racines et services autorisés aussi restreints que possible.
-- Ne donne pas au compte nebula-mcp un shell ou un accès root.
-- Les modifications de fichiers nécessitent une validation SSH locale avec diff visible.
-- Les actions systemd non consultatives exigent une confirmation explicite dans l'appel MCP.
-- Consulte SECURITY.md avant d'installer sur un serveur sensible.
+# Mode superviseur/conteneur
+tcm stop
+crontab -e   # retire la ligne watchdog pointant sur ce clone
+rm ~/takeacontrol-mcp/.local/bin/tcm 2>/dev/null; rm -rf ~/takeacontrol-mcp   # adapte le chemin
+```
+
+**Conserve**
+
+- Node.js, git et cloudflared éventuellement installés
+- La route Cloudflare Tunnel et le connecteur Claude (à retirer dans leurs interfaces)
+
+## Security
+
+- Garde la clé API secrète ; fais-la tourner si elle est exposée ([procédure](#rotate-the-api-key)).
+- N'expose jamais directement le port 8787 ; garde les racines et services autorisés aussi restreints que possible.
+- Ne donne pas au compte `nebula-mcp` un shell ou un accès root ; les seuls accès privilégiés sont les helpers root à commande fixe et liste d'autorisation.
+- Les modifications de fichiers exigent une validation SSH locale avec diff visible ; les actions systemd non consultatives exigent une confirmation explicite dans l'appel MCP.
+- Consulte [SECURITY.md](SECURITY.md) avant d'installer sur un serveur sensible, et coupe le connecteur quand tu ne l'utilises pas.
+
+## Development
+
+Prérequis : Node.js ≥ 22, Python 3.
+
+```bash
+npm ci --ignore-scripts
+npm run check        # syntaxe des modules JS
+npm test             # tests Node (sécurité, commandes, audit)
+python3 -m unittest discover -s test -p 'test_*.py' -v   # helpers root Python
+bash test/manage-smoke.sh                                # cycle de vie tcm (superviseur)
+```
+
+La CI (`.github/workflows/ci.yml`) exécute l'ensemble sur chaque push et pull request. Voir [CHANGELOG.md](CHANGELOG.md) pour l'historique.
+
+## Project Links
+
+- [Report bugs or request features](https://github.com/JCVERSA/takeacontrol-mcp/issues)
+- [Security model](SECURITY.md) · [Changelog](CHANGELOG.md)
+- Dépôt : https://github.com/JCVERSA/takeacontrol-mcp
+
+## License
+
+MIT. Voir [LICENSE](LICENSE) pour les détails.
