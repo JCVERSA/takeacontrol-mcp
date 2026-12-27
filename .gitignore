@@ -1,4 +1,7 @@
 node_modules/
+# Données locales du mode superviseur (conteneur) : .env est déjà ignoré
+# ci-dessous ; data/ ne doit jamais rendre le clone « dirty » pour l'update.
+data/
 __pycache__/
 *.py[cod]
 .env
