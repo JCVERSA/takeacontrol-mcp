@@ -31,6 +31,12 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- Derrière un proxy qui réécrit le Host (proxy de port sandbox type
+  instabox : Host reçu `127.0.0.1:8787` au lieu du hostname public), le
+  serveur accepte désormais l'hôte transmis (`X-Forwarded-Host` /
+  `Forwarded`) et les hôtes loopback ; authentification Bearer et contrôle
+  d'Origin inchangés. Sans ce correctif, tout le trafic public était
+  refusé en 403 malgré une clé valide, et le connecteur Claude échouait.
 - Les refus d'accès HTTP (host, origin, authentification, rate-limit) sont
   journalisés avec la raison et les en-têtes host/origin reçus (jamais la
   clé), pour diagnostiquer un connecteur refusé sans deviner.

@@ -41,18 +41,52 @@ function authorized(req) {
   return supplied.length === expectedToken.length && timingSafeEqual(supplied, expectedToken);
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+
+function normalizeHost(value) {
+  if (typeof value !== 'string') return '';
+  const host = value.split(',')[0].trim().toLowerCase();
+  if (host.startsWith('[')) { // IPv6 littéral : [::1]:8787 -> ::1
+    const end = host.indexOf(']');
+    return end === -1 ? host : host.slice(1, end);
+  }
+  return host.split(':')[0];
+}
+
+function forwardedHost(req) {
+  const xfh = normalizeHost(req.headers['x-forwarded-host']);
+  if (xfh) return xfh;
+  const forwarded = req.headers.forwarded;
+  if (typeof forwarded === 'string') {
+    const match = forwarded.match(/host="?([^";,]+)"?/i);
+    if (match) return normalizeHost(match[1]);
+  }
+  return '';
+}
+
+// Derrière un proxy (tunnel, proxy de port sandbox), l'en-tête Host reçu est
+// souvent réécrit en adresse interne (ex. 127.0.0.1:8787 chez instabox) :
+// on accepte donc aussi l'hôte transmis par X-Forwarded-Host/Forwarded et
+// les hôtes loopback. La protection anti-rebinding des navigateurs reste
+// assurée par le contrôle d'Origin ci-dessous, et l'accès exige toujours
+// la clé Bearer (comparée en temps constant) : aucun affaiblissement là.
 function hostOriginRefusal(req) {
-  const requestHost = String(req.headers.host || '').split(':')[0].toLowerCase();
-  if (requestHost !== publicHost) return 'host';
+  const hosts = [normalizeHost(req.headers.host), forwardedHost(req)];
+  if (!hosts.includes(publicHost) && !hosts.some((h) => LOOPBACK_HOSTS.has(h))) return 'host';
   const origin = req.headers.origin;
   if (origin === undefined) return null;
   return new Set([`https://${publicHost}`, 'https://claude.ai', 'https://www.claude.ai', 'https://claude.com']).has(origin) ? null : 'origin';
 }
 
-// Diagnostic des refus (visible dans tcm logs / journal) : host et origin
-// reçus sont journalisés, jamais la clé ni l'en-tête Authorization.
+// Diagnostic des refus (visible dans tcm logs / journal) : host, hôte
+// transmis et origin reçus sont journalisés (tronqués, sans la clé ni
+// l'en-tête Authorization, jamais de secret).
+function logValue(value) {
+  return String(value ?? '-').replace(/[\u0000-\u001f\u007f]/g, '?').slice(0, 120) || '-';
+}
+
 function logRefusal(req, reason) {
-  console.error(`[refus] ${reason} host=${String(req.headers.host || '-')} origin=${String(req.headers.origin || '-')}`);
+  console.error(`[refus] ${reason} host=${logValue(req.headers.host)} x-forwarded-host=${logValue(req.headers['x-forwarded-host'])} origin=${logValue(req.headers.origin)}`);
 }
 
 function withinRateLimit() {

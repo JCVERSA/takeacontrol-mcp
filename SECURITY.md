@@ -1,7 +1,7 @@
 # Security model
 
 - Remote access is guarded by a long random Bearer API key.
-- The process binds to loopback only and checks the configured public Host and Origin.
+- The process binds to loopback only (systemd) and checks the configured public Host and Origin. Behind a reverse proxy or sandbox port forwarder that rewrites Host to an internal address, the forwarded host (`X-Forwarded-Host`/`Forwarded`) and loopback hosts are also accepted; Bearer authentication and the Origin allowlist still apply unchanged.
 - The MCP process runs as an unprivileged service user.
 - No generic shell or arbitrary command tool is exposed.
 - Privileged systemd actions pass through a root-owned helper with a root-owned service allowlist.
