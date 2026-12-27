@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runFixed } from '../src/commands.js';
+import os from 'node:os';
+import { runConfined, runFixed } from '../src/commands.js';
 
 test('runFixed returns stdout on success', async () => {
   const out = await runFixed(process.execPath, ['-e', 'process.stdout.write("bonjour")']);
@@ -24,4 +25,23 @@ test('runFixed still reports missing binaries distinctly', async () => {
     runFixed('/usr/bin/nebula-commande-inexistante-xyz', []),
     /Commande absente/
   );
+});
+
+test('runConfined captures stdout and exit code', async () => {
+  const run = await runConfined(process.execPath, ['-e', 'process.stdout.write("hello")'], { cwd: os.tmpdir() });
+  assert.equal(run.code, 0);
+  assert.equal(run.stdout, 'hello');
+  assert.equal(run.timedOut, false);
+  assert.equal(run.truncated, false);
+});
+
+test('runConfined kills on timeout', async () => {
+  const run = await runConfined(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { cwd: os.tmpdir(), timeoutMs: 150 });
+  assert.equal(run.timedOut, true);
+});
+
+test('runConfined truncates oversized output', async () => {
+  const run = await runConfined(process.execPath, ['-e', 'process.stdout.write("x".repeat(10000))'], { cwd: os.tmpdir(), maxOutputBytes: 100 });
+  assert.equal(run.truncated, true);
+  assert.ok(run.stdout.length <= 100);
 });

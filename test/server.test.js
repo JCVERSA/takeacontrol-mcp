@@ -41,6 +41,7 @@ async function withServer(fn, extraEnv = {}) {
       MCP_PUBLIC_HOST: 'mcp.example.com',
       MCP_API_KEY: API_KEY,
       MCP_AUDIT_LOG_FILE: auditFile,
+      MCP_WORKSPACE_DIR: path.join(os.tmpdir(), `nebula-ws-${port}`),
       ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -152,6 +153,73 @@ test('Host arbitraire sans X-Forwarded-Host valide refuse', { timeout: 30_000 },
   });
 });
 
+function rawRequest(port, { method = 'GET', path: reqPath, headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: reqPath, method, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function crc32(buf) {
+  let table = crc32.table;
+  if (!table) {
+    table = [];
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = (c & 1) ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      table[n] = c >>> 0;
+    }
+    crc32.table = table;
+  }
+  let crc = 0xffffffff;
+  for (const b of buf) crc = table[(crc ^ b) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildStoredZip(entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const { name, data } of entries) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, data);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const cdStart = locals.reduce((s, b) => s + b.length, 0);
+  const cdSize = centrals.reduce((s, b) => s + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdSize, 12);
+  eocd.writeUInt32LE(cdStart, 16);
+  return Buffer.concat([...locals, ...centrals, eocd]);
+}
+
 function parseSseJson(body) {
   const line = body.split('\n').find((l) => l.startsWith('data:'));
   assert.ok(line, `reponse SSE sans data: ${body.slice(0, 200)}`);
@@ -223,6 +291,106 @@ test('approbation par chat : phrase fausse refusee, phrase exacte appliquee, rej
       MCP_APPROVALS_DIR: approvals,
       MCP_ALLOWED_PATHS_FILE: rootsFile,
     });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('page workspace et API fichiers : auth exigee, depot/telechargement corps binaire, traversee refusee', { timeout: 60_000 }, async () => {
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), 'nebula-wsapi-'));
+  try {
+    await withServer(async (port) => {
+      const auth = { host: '127.0.0.1', authorization: `Bearer ${API_KEY}` };
+      const page = await rawRequest(port, { path: '/workspace' });
+      assert.equal(page.status, 200);
+      assert.match(page.headers['content-type'], /text\/html/);
+      assert.ok(page.body.toString('utf8').includes('Workspace de l agent'));
+
+      const unauth = await rawRequest(port, { path: '/workspace/api/list?path=.' });
+      assert.equal(unauth.status, 401);
+
+      const payload = Buffer.from([0, 1, 2, 255, 10, 65]);
+      const up = await rawRequest(port, { method: 'PUT', path: '/workspace/api/upload?path=bin.dat', headers: { ...auth, 'content-type': 'application/octet-stream' }, body: payload });
+      assert.equal(up.status, 200, up.body.toString('utf8'));
+
+      const list = await rawRequest(port, { path: '/workspace/api/list?path=.', headers: auth });
+      assert.equal(list.status, 200);
+      assert.ok(list.body.toString('utf8').includes('bin.dat'));
+
+      const down = await rawRequest(port, { path: '/workspace/api/download?path=bin.dat', headers: auth });
+      assert.equal(down.status, 200);
+      assert.deepEqual(down.body, payload);
+
+      const traversal = await rawRequest(port, { method: 'PUT', path: '/workspace/api/upload?path=' + encodeURIComponent('../evil.txt'), headers: { ...auth, 'content-type': 'application/octet-stream' }, body: Buffer.from('x') });
+      assert.ok(traversal.status >= 400, `traversee acceptee (${traversal.status})`);
+      await assert.rejects(fs.stat(path.join(path.dirname(ws), 'evil.txt')));
+      const badDown = await rawRequest(port, { path: '/workspace/api/download?path=' + encodeURIComponent('../evil.txt'), headers: auth });
+      assert.ok(badDown.status >= 400);
+    }, { MCP_WORKSPACE_DIR: ws });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true });
+  }
+});
+
+test('workspace exec : ecriture directe bornee, script et commande executes, ZIP lu en memoire', { timeout: 60_000 }, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'nebula-wsexec-'));
+  try {
+    const ws = path.join(dir, 'claude-workspace');
+    await fs.mkdir(ws, { recursive: true });
+    const rootsFile = path.join(dir, 'allowed-paths');
+    await fs.writeFile(rootsFile, `${ws}\n`);
+    const zipPath = path.join(ws, 'fixture.zip');
+    await fs.writeFile(zipPath, buildStoredZip([
+      { name: 'salut.txt', data: Buffer.from('contenu zip') },
+      { name: 'bin.dat', data: Buffer.from([0, 1, 2, 255]) },
+      { name: '.env', data: Buffer.from('SECRET=1') }
+    ]));
+
+    await withServer(async (port) => {
+      const auth = { host: '127.0.0.1', authorization: `Bearer ${API_KEY}` };
+      await postMcp(port, auth);
+      const call = async (name, args) => {
+        const res = await postMcp(port, auth, JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name, arguments: args } }));
+        assert.equal(res.status, 200);
+        return parseSseJson(res.body);
+      };
+      const text = (r) => r.result.content[0].text;
+
+      const written = await call('workspace_write_file', { path: 'hello.js', content: "console.log('bonjour-' + process.argv[2]);" });
+      assert.notEqual(written.result.isError, true, JSON.stringify(written));
+      assert.match(await fs.readFile(path.join(ws, 'hello.js'), 'utf8'), /bonjour-/);
+
+      const scriptRun = await call('run_workspace_script', { file: 'hello.js', args: ['monde'] });
+      assert.notEqual(scriptRun.result.isError, true, JSON.stringify(scriptRun));
+      assert.ok(text(scriptRun).includes('bonjour-monde'), text(scriptRun));
+
+      const cmdRun = await call('run_workspace_command', { argv: ['python3', '-c', 'print(6*7)'] });
+      assert.notEqual(cmdRun.result.isError, true, JSON.stringify(cmdRun));
+      assert.ok(text(cmdRun).includes('42'), text(cmdRun));
+
+      const traversal = await call('workspace_write_file', { path: '../evil.txt', content: 'x' });
+      assert.equal(traversal.result.isError, true, 'ecriture hors workspace acceptee');
+
+      const listed = await call('list_zip_archive', { path: zipPath });
+      assert.notEqual(listed.result.isError, true, JSON.stringify(listed));
+      assert.ok(text(listed).includes('salut.txt'), text(listed));
+
+      const entry = await call('read_zip_entry', { path: zipPath, entry: 'salut.txt' });
+      assert.notEqual(entry.result.isError, true, JSON.stringify(entry));
+      assert.ok(text(entry).includes('contenu zip'), text(entry));
+
+      const binary = await call('read_zip_entry', { path: zipPath, entry: 'bin.dat' });
+      assert.equal(binary.result.isError, true, 'entree binaire lue dans un ZIP');
+
+      const secret = await call('read_zip_entry', { path: zipPath, entry: '.env' });
+      assert.equal(secret.result.isError, true, 'entree sensible lue dans un ZIP');
+
+      const del = await call('workspace_delete_file', { path: 'hello.js' });
+      assert.notEqual(del.result.isError, true, JSON.stringify(del));
+      await assert.rejects(fs.stat(path.join(ws, 'hello.js')));
+      const trash = await fs.readdir(path.join(ws, '.trash'));
+      assert.ok(trash.some((n) => n.endsWith('_hello.js')), `corbeille sans hello.js : ${trash}`);
+    }, { MCP_WORKSPACE_EXEC: '1', MCP_WORKSPACE_DIR: ws, MCP_ALLOWED_PATHS_FILE: rootsFile });
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

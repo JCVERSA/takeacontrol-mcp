@@ -145,6 +145,11 @@ init_supervisor_data() {
   [ -f "${DATA_DIR}/allowed-paths" ] || cp "${APP_DIR}/config/allowed-paths.example" "${DATA_DIR}/allowed-paths"
   [ -f "${DATA_DIR}/services.allow" ] || cp "${APP_DIR}/config/services.allow.example" "${DATA_DIR}/services.allow"
   if [ ! -f "${DATA_DIR}/audit.log" ]; then : > "${DATA_DIR}/audit.log"; chmod 600 "${DATA_DIR}/audit.log"; fi
+  # Workspace dedie de l'agent, HORS du depot (defaut : ../claude-workspace) :
+  # jamais dans le clone, pour ne pas le salir pour les updates.
+  local ws_dir="${TCM_WORKSPACE_DIR:-$(dirname "${APP_DIR}")/claude-workspace}"
+  mkdir -p "${ws_dir}" || die "Création du workspace dedie impossible (${ws_dir})"
+  grep -qxF "${ws_dir}" "${DATA_DIR}/allowed-paths" 2>/dev/null || echo "${ws_dir}" >> "${DATA_DIR}/allowed-paths"
 }
 
 # ---------------------------------------------------------------------------
@@ -294,7 +299,7 @@ rss_mb() { awk '/^VmRSS:/{print int($2/1024)}' "/proc/$1/status" 2>/dev/null || 
 # ---------------------------------------------------------------------------
 load_supervisor_env() {
   local key val
-  for key in MCP_PUBLIC_HOST MCP_API_KEY MCP_HOST MCP_PORT MCP_PATH MCP_RATE_LIMIT_PER_MINUTE MCP_MAX_FILE_BYTES MCP_MAX_LOG_LINES MCP_CHAT_APPROVAL; do
+  for key in MCP_PUBLIC_HOST MCP_API_KEY MCP_HOST MCP_PORT MCP_PATH MCP_RATE_LIMIT_PER_MINUTE MCP_MAX_FILE_BYTES MCP_MAX_LOG_LINES MCP_CHAT_APPROVAL MCP_WORKSPACE_EXEC; do
     unset "${key}"
     val="$(env_value "${key}" "${LOCAL_ENV_FILE}")"
     [ -n "${val}" ] && export "${key}=${val}"
@@ -305,6 +310,7 @@ load_supervisor_env() {
   export MCP_ALLOWED_SERVICES_FILE="${DATA_DIR}/services.allow"
   export MCP_APPROVALS_DIR="${DATA_DIR}/approvals"
   export MCP_AUDIT_LOG_FILE="${DATA_DIR}/audit.log"
+  export MCP_WORKSPACE_DIR="${TCM_WORKSPACE_DIR:-$(dirname "${APP_DIR}")/claude-workspace}"
   export MALLOC_ARENA_MAX="${TCM_MALLOC_ARENA_MAX:-2}"
 }
 cmd__supervise() {
@@ -809,6 +815,12 @@ cmd_doctor() {
   if [ "$(env_value MCP_CHAT_APPROVAL "${file}")" = "1" ]; then
     warn "Approbation par chat activee (MCP_CHAT_APPROVAL=1) : Claude peut appliquer les demandes apres confirmation tapee dans la conversation (voir SECURITY.md). Le terminal reste recommande pour les changements sensibles."
   fi
+  local ws_display
+  if [ "${MODE}" = "systemd" ]; then ws_display="/var/lib/nebula-vps-mcp/workspace"; else ws_display="${TCM_WORKSPACE_DIR:-$(dirname "${APP_DIR}")/claude-workspace}"; fi
+  info "Workspace dedie de l agent: ${ws_display} (page fichiers: http://127.0.0.1:$(eff_port)/workspace)"
+  if [ "$(env_value MCP_WORKSPACE_EXEC "${file}")" = "1" ]; then
+    warn "Execution dans le workspace ACTIVEe (MCP_WORKSPACE_EXEC=1) : Claude peut ecrire et lancer des scripts dans le workspace dedie (voir SECURITY.md)."
+  fi
   echo
   if [ "${fails}" -eq 0 ]; then ok "Diagnostic global : RIEN DE BLOQUANT 🎉"; else ko "${fails} problème(s) bloquant(s) à corriger."; exit 1; fi
 }
@@ -975,6 +987,7 @@ ${C_BOLD}Cycle de vie${C_RESET}
 ${C_BOLD}Variables${C_RESET}
    TCM_MODE=auto|systemd|supervisor   TCM_BRANCH=<branche> (défaut arena/65178950-takeacontrol-mcp)
    TCM_HEAP_MB=<Mo>                   TCM_DATA_DIR=<chemin> (défaut ./data en mode superviseur)
+   TCM_WORKSPACE_DIR=<chemin>         Workspace dedie de l'agent (défaut ../claude-workspace en superviseur, /var/lib/nebula-vps-mcp/workspace en systemd ; MCP_WORKSPACE_EXEC=1 pour ecriture+execution)
 
 ${C_BOLD}Exemples${C_RESET}
    tcm doctor && tcm env && tcm start

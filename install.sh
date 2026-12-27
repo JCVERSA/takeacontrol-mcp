@@ -48,7 +48,7 @@ if getent group systemd-journal >/dev/null 2>&1; then usermod -aG systemd-journa
 if getent group adm >/dev/null 2>&1; then usermod -aG adm nebula-mcp; fi
 
 install -d -o root -g nebula-mcp -m 0750 "$APP_DIR" "$ETC_DIR"
-install -d -o nebula-mcp -g nebula-mcp -m 0700 "$STATE_DIR" "$STATE_DIR/approvals"
+install -d -o nebula-mcp -g nebula-mcp -m 0700 "$STATE_DIR" "$STATE_DIR/approvals" "$STATE_DIR/workspace"
 if [[ ! -f "$STATE_DIR/audit.log" ]]; then
   install -o nebula-mcp -g nebula-mcp -m 0600 /dev/null "$STATE_DIR/audit.log"
 fi
@@ -63,6 +63,8 @@ find "$APP_DIR" -type f -exec chmod 0640 {} \;
 if [[ ! -f "$ETC_DIR/allowed-paths" ]]; then
   install -o root -g nebula-mcp -m 0640 "$ROOT_DIR/config/allowed-paths.example" "$ETC_DIR/allowed-paths"
 fi
+# Workspace dedie de l'agent (hors depot) : racine autorisee en plus des exemples.
+grep -qxF "$STATE_DIR/workspace" "$ETC_DIR/allowed-paths" 2>/dev/null || echo "$STATE_DIR/workspace" >> "$ETC_DIR/allowed-paths"
 if [[ ! -f "$ETC_DIR/services.allow" ]]; then
   install -o root -g root -m 0644 "$ROOT_DIR/config/services.allow.example" "$ETC_DIR/services.allow"
 fi

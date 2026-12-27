@@ -3,11 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { runFixed } from './commands.js';
+import { runFixed, runConfined } from './commands.js';
 import { auditCall } from './audit.js';
-import { assertAllowedService, getAllowedRoots, resolveAllowedPath } from './security.js';
+import { assertAllowedService, ensureWorkspaceDir, getAllowedRoots, getWorkspaceDir, isSensitivePath, resolveAllowedPath, resolveWorkspacePath } from './security.js';
 
 function envPositiveInt(name, fallback) {
   const value = Number(process.env[name]);
@@ -25,6 +27,24 @@ const CHAT_APPROVAL_ENABLED = ['1', 'true', 'yes', 'on'].includes(String(process
 // En disposition systemd (/var/lib/...), l'approbateur exige root : le chat
 // y est refuse explicitement, le terminal (tcm approve) reste la voie.
 const CHAT_APPROVAL_SYSTEMD = approvalsDir.startsWith('/var/lib/nebula-vps-mcp');
+// Workspace dedie de l'agent (hors depot, voir security.js getWorkspaceDir).
+// Lecture ZIP toujours disponible (bornes en memoire). Ecriture directe et
+// execution de scripts/commandes reservees au workspace : seulement si
+// MCP_WORKSPACE_EXEC=1 (opt-in explicite de l'operateur — ces outils lancent
+// du code comme l'utilisateur du serveur, ce n'est pas un bac a sable OS).
+const WORKSPACE_EXEC_ENABLED = ['1', 'true', 'yes', 'on'].includes(String(process.env.MCP_WORKSPACE_EXEC || '').toLowerCase());
+const WORKSPACE_MAX_WRITE_BYTES = envPositiveInt('MCP_WORKSPACE_MAX_BYTES', 1048576);
+const ZIP_MAX_ARCHIVE_BYTES = envPositiveInt('MCP_WORKSPACE_ZIP_MAX_BYTES', 52428800);
+const EXEC_OUTPUT_MAX_BYTES = 262144;
+const EXEC_TIMEOUT_MAX_MS = 120000;
+const WORKSPACE_COMMANDS = {
+  python3: '/usr/bin/python3',
+  node: process.execPath,
+  npm: '/usr/bin/npm',
+  git: '/usr/bin/git',
+  ls: '/usr/bin/ls',
+  sh: '/usr/bin/sh'
+};
 
 function result(value) {
   return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] };
@@ -51,6 +71,118 @@ async function createApproval(payload) {
   const target = path.join(approvalsDir, `${id}.json`);
   await fs.writeFile(target, JSON.stringify(record, null, 2), { mode: 0o600, flag: 'wx' });
   return { id, expiresIn: '24 heures', operation: payload.operation, path: payload.path };
+}
+
+const inflateRawAsync = promisify(zlib.inflateRaw);
+
+// --- ZIP en memoire (aucune extraction sur disque) ---------------------------
+// Parse le repertoire central, lit une entree texte bornee. Store (0) et
+// deflate (8) uniquement ; ZIP64, multi-disque et entrees chiffrees rejetes.
+function parseZipEntries(buffer) {
+  const scanMin = Math.max(0, buffer.length - 65557);
+  let eocd = -1;
+  for (let i = buffer.length - 22; i >= scanMin; i -= 1) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('Archive ZIP invalide (fin d archive introuvable).');
+  const diskNo = buffer.readUInt16LE(eocd + 4);
+  const cdDisk = buffer.readUInt16LE(eocd + 6);
+  const entriesDisk = buffer.readUInt16LE(eocd + 8);
+  const entriesTotal = buffer.readUInt16LE(eocd + 10);
+  const cdSize = buffer.readUInt32LE(eocd + 12);
+  const cdOffset = buffer.readUInt32LE(eocd + 16);
+  if (diskNo !== 0 || cdDisk !== 0 || entriesDisk !== entriesTotal) {
+    throw new Error('Archive multi-disque non supportee.');
+  }
+  if (entriesTotal > 5000) throw new Error('Archive ZIP : trop d entrees (5000 max).');
+  if (cdOffset > buffer.length || cdOffset + cdSize > buffer.length) {
+    throw new Error('Archive ZIP corrompue (repertoire central hors limites).');
+  }
+  const entries = [];
+  let offset = cdOffset;
+  for (let n = 0; n < entriesTotal; n += 1) {
+    if (offset + 46 > buffer.length || buffer.readUInt32LE(offset) !== 0x02014b50) {
+      throw new Error('Archive ZIP corrompue (en-tete de repertoire illisible).');
+    }
+    const flags = buffer.readUInt16LE(offset + 8);
+    const method = buffer.readUInt16LE(offset + 10);
+    const compressedSize = buffer.readUInt32LE(offset + 20);
+    const uncompressedSize = buffer.readUInt32LE(offset + 24);
+    const nameLen = buffer.readUInt16LE(offset + 28);
+    const extraLen = buffer.readUInt16LE(offset + 30);
+    const commentLen = buffer.readUInt16LE(offset + 32);
+    const localOffset = buffer.readUInt32LE(offset + 42);
+    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
+      throw new Error('Archive ZIP64 non supportee.');
+    }
+    const name = buffer.toString('utf8', offset + 46, offset + 46 + nameLen);
+    entries.push({
+      name,
+      method,
+      compressedSize,
+      uncompressedSize,
+      localOffset,
+      encrypted: (flags & 1) !== 0,
+      isDirectory: name.endsWith('/')
+    });
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+  return entries;
+}
+
+async function loadZipBuffer(zipAbsolute) {
+  const stat = await fs.stat(zipAbsolute);
+  if (!stat.isFile()) throw new Error('L archive ZIP doit etre un fichier regulier.');
+  if (stat.size > ZIP_MAX_ARCHIVE_BYTES) {
+    throw new Error(`Archive ZIP trop volumineuse (${ZIP_MAX_ARCHIVE_BYTES} octets max, MCP_WORKSPACE_ZIP_MAX_BYTES).`);
+  }
+  return fs.readFile(zipAbsolute);
+}
+
+async function readZipEntryText(zipAbsolute, entryName) {
+  const buffer = await loadZipBuffer(zipAbsolute);
+  const entries = parseZipEntries(buffer);
+  const entry = entries.find((e) => e.name === entryName);
+  if (!entry) throw new Error('Entree introuvable dans l archive (lister d abord avec list_zip_archive).');
+  if (entry.isDirectory) throw new Error('Entree est un dossier, pas un fichier.');
+  if (entry.encrypted) throw new Error('Entree chiffree : lecture refusee.');
+  if (isSensitivePath(entry.name)) throw new Error('Acces refuse : entree sensible.');
+  if (entry.uncompressedSize > MAX_FILE_BYTES) {
+    throw new Error(`Entree trop volumineuse pour la lecture chat (${MAX_FILE_BYTES} octets max).`);
+  }
+  const at = entry.localOffset;
+  if (at + 30 > buffer.length || buffer.readUInt32LE(at) !== 0x04034b50) {
+    throw new Error('Archive ZIP corrompue (en-tete local illisible).');
+  }
+  const nameLen = buffer.readUInt16LE(at + 26);
+  const extraLen = buffer.readUInt16LE(at + 28);
+  const dataStart = at + 30 + nameLen + extraLen;
+  const dataEnd = dataStart + entry.compressedSize;
+  if (dataEnd > buffer.length) throw new Error('Archive ZIP corrompue (donnees hors limites).');
+  const compressed = buffer.subarray(dataStart, dataEnd);
+  let data;
+  if (entry.method === 0) {
+    data = compressed;
+  } else if (entry.method === 8) {
+    try {
+      data = await inflateRawAsync(compressed, { maxOutputLength: MAX_FILE_BYTES + 1 });
+    } catch {
+      throw new Error('Entree ZIP illisible ou corrompue (decompression refusee).');
+    }
+  } else {
+    throw new Error(`Methode de compression non supportee (${entry.method}) : seuls store et deflate sont lus.`);
+  }
+  if (data.length !== entry.uncompressedSize) throw new Error('Entree ZIP corrompue (taille decompressee incoherente).');
+  if (data.includes(0)) throw new Error('Fichier binaire refuse.');
+  return { entry: entry.name, bytes: data.length, content: data.toString('utf8') };
+}
+
+function formatRunResult(run) {
+  const parts = [`code=${run.code ?? `signal ${run.signal}`} timeout=${run.timedOut} tronque=${run.truncated}`];
+  if (run.stdout) parts.push(`--- stdout ---\n${run.stdout}`);
+  if (run.stderr) parts.push(`--- stderr ---\n${run.stderr}`);
+  if (!run.stdout && !run.stderr) parts.push('(aucune sortie)');
+  return result(parts.join('\n'));
 }
 
 export function buildServer() {
@@ -245,6 +377,140 @@ export function buildServer() {
     items.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
     return result(items.slice(0, 50).map(({ createdAt, ...item }) => item));
   }));
+
+  server.registerTool('list_workspace', {
+    description: 'Liste le workspace dedie de l’agent (dossier separe du depot, cree au besoin) ou un sous-dossier relatif. Lecture seule.',
+    inputSchema: z.object({ path: z.string().max(1024).optional() })
+  }, async ({ path: requestedPath }) => safeTool('list_workspace', { path: requestedPath || '.' }, async () => {
+    const base = await ensureWorkspaceDir();
+    const resolved = await resolveWorkspacePath(requestedPath || '.', { mustExist: true });
+    const stat = await fs.stat(resolved);
+    if (!stat.isDirectory()) throw new Error('Le chemin workspace doit etre un dossier (pour un fichier, utiliser read_file).');
+    const dirents = await fs.readdir(resolved, { withFileTypes: true });
+    const entries = [];
+    for (const entry of dirents.slice(0, 200)) {
+      if (entry.isSymbolicLink()) continue;
+      const entryStat = await fs.stat(path.join(resolved, entry.name)).catch(() => null);
+      if (!entryStat) continue;
+      entries.push({ name: entry.name, type: entryStat.isDirectory() ? 'directory' : 'file', size: entryStat.isFile() ? entryStat.size : undefined });
+    }
+    return result({ workspace: base, path: resolved, entries, truncated: dirents.length > 200 });
+  }));
+
+  server.registerTool('list_zip_archive', {
+    description: 'Liste les entrees d’une archive ZIP (noms, tailles, compression) sans l’extraire sur le disque. Lecture seule, bornes strictes.',
+    inputSchema: z.object({ path: z.string().min(1).max(1024) })
+  }, async ({ path: requestedPath }) => safeTool('list_zip_archive', { path: requestedPath }, async () => {
+    await ensureWorkspaceDir();
+    const safe = await resolveAllowedPath(requestedPath);
+    const buffer = await loadZipBuffer(safe);
+    const entries = parseZipEntries(buffer);
+    return result({
+      archive: safe,
+      totalEntries: entries.length,
+      truncated: entries.length > 500,
+      entries: entries.slice(0, 500).map(({ name, method, compressedSize, uncompressedSize, isDirectory, encrypted }) => ({
+        name, size: uncompressedSize, compressedSize, method, isDirectory, encrypted
+      }))
+    });
+  }));
+
+  server.registerTool('read_zip_entry', {
+    description: 'Lit un fichier texte precis a l’interieur d’une archive ZIP, en memoire et sans extraction. Limites : entree texte non sensible, taille bornee comme read_file, methodes store/deflate uniquement.',
+    inputSchema: z.object({ path: z.string().min(1).max(1024), entry: z.string().min(1).max(1024) })
+  }, async ({ path: requestedPath, entry }) => safeTool('read_zip_entry', { path: requestedPath, entry }, async () => {
+    await ensureWorkspaceDir();
+    const safe = await resolveAllowedPath(requestedPath);
+    return result(await readZipEntryText(safe, entry));
+  }));
+
+  if (WORKSPACE_EXEC_ENABLED) {
+    server.registerTool('workspace_write_file', {
+      description: 'Ecrit (cree ou remplace) un fichier texte dans le workspace dedie de l’agent, hors depot. Aucune approbation requise DANS le workspace uniquement ; hors workspace, request_file_change + validation restent obligatoires. Parents crees au besoin, ecriture atomique, fichiers sensibles refuses.',
+      inputSchema: z.object({ path: z.string().min(1).max(1024), content: z.string().max(WORKSPACE_MAX_WRITE_BYTES) })
+    }, async ({ path: requestedPath, content }) => safeTool('workspace_write_file', { path: requestedPath }, async () => {
+      if (Buffer.byteLength(content, 'utf8') > WORKSPACE_MAX_WRITE_BYTES) {
+        throw new Error(`Contenu trop volumineux (limite ${WORKSPACE_MAX_WRITE_BYTES} octets, MCP_WORKSPACE_MAX_BYTES).`);
+      }
+      const resolved = await resolveWorkspacePath(requestedPath, { mustExist: false });
+      const existing = await fs.lstat(resolved).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
+      if (existing?.isSymbolicLink()) throw new Error('Lien symbolique refuse.');
+      if (existing?.isDirectory()) throw new Error('Le chemin designe un dossier, pas un fichier.');
+      await fs.mkdir(path.dirname(resolved), { recursive: true });
+      const temp = path.join(path.dirname(resolved), `.nebula-ws-${crypto.randomUUID()}`);
+      await fs.writeFile(temp, content, { mode: 0o644 });
+      await fs.rename(temp, resolved);
+      return result({ path: resolved, bytes: Buffer.byteLength(content, 'utf8') });
+    }));
+
+    server.registerTool('workspace_delete_file', {
+      description: 'Deplace un fichier du workspace dedie vers workspace/.trash (sauvegarde horodatee, recuperable), au lieu de le detruire. Fichiers reguliers uniquement.',
+      inputSchema: z.object({ path: z.string().min(1).max(1024) })
+    }, async ({ path: requestedPath }) => safeTool('workspace_delete_file', { path: requestedPath }, async () => {
+      const resolved = await resolveWorkspacePath(requestedPath, { mustExist: true });
+      const stat = await fs.stat(resolved);
+      if (!stat.isFile()) throw new Error('Seuls les fichiers reguliers peuvent etre deplaces en corbeille.');
+      const trashDir = path.join(getWorkspaceDir(), '.trash');
+      await fs.mkdir(trashDir, { recursive: true, mode: 0o700 });
+      const stamp = new Date().toISOString().replaceAll(':', '-');
+      const dest = path.join(trashDir, `${stamp}_${path.basename(resolved)}`);
+      await fs.rename(resolved, dest);
+      return result({ path: resolved, trashedTo: dest });
+    }));
+
+    server.registerTool('run_workspace_script', {
+      description: 'Execute un script du workspace dedie (.py via python3, .js/.mjs via node, .sh via sh) avec argument fixes (aucun shell libre). Session bornee : delai max 120 s, sortie plafonnee, repertoire de travail = workspace. Tourne comme l’utilisateur du serveur : activer MCP_WORKSPACE_EXEC seulement si ce niveau de confiance est voulu.',
+      inputSchema: z.object({
+        file: z.string().min(1).max(1024),
+        args: z.array(z.string().max(512)).max(20).optional(),
+        timeout_seconds: z.number().int().min(1).max(120).optional()
+      })
+    }, async ({ file, args, timeout_seconds: timeoutSeconds }) => safeTool('run_workspace_script', { file }, async () => {
+      const lower = file.toLowerCase();
+      let binary;
+      if (lower.endsWith('.py')) binary = '/usr/bin/python3';
+      else if (lower.endsWith('.js') || lower.endsWith('.mjs')) binary = process.execPath;
+      else if (lower.endsWith('.sh')) binary = '/usr/bin/sh';
+      else throw new Error('Extension non executable dans le workspace (.py, .js, .mjs, .sh uniquement).');
+      const resolved = await resolveWorkspacePath(file, { mustExist: true });
+      if (!(await fs.stat(resolved)).isFile()) throw new Error('Le script doit etre un fichier regulier.');
+      const workspace = getWorkspaceDir();
+      const tmpDir = path.join(workspace, '.tmp');
+      await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
+      const run = await runConfined(binary, [resolved, ...(args || [])], {
+        cwd: workspace,
+        timeoutMs: Math.min((timeoutSeconds || 30) * 1000, EXEC_TIMEOUT_MAX_MS),
+        maxOutputBytes: EXEC_OUTPUT_MAX_BYTES,
+        env: { HOME: workspace, TMPDIR: tmpDir }
+      });
+      return formatRunResult(run);
+    }));
+
+    server.registerTool('run_workspace_command', {
+      description: 'Execute une commande bornee dans le workspace dedie (argv0 parmi : python3, node, npm, git, ls, sh), aucun shell libre sauf « sh -c » explicite. Delai max 120 s, sortie plafonnee, repertoire de travail = workspace. Meme avertissement de confiance que run_workspace_script.',
+      inputSchema: z.object({
+        argv: z.array(z.string().min(1).max(1024)).min(1).max(50),
+        timeout_seconds: z.number().int().min(1).max(120).optional()
+      })
+    }, async ({ argv, timeout_seconds: timeoutSeconds }) => safeTool('run_workspace_command', { command: argv[0] }, async () => {
+      const binary = WORKSPACE_COMMANDS[argv[0]];
+      if (!binary) {
+        throw new Error(`Commande non autorisee dans le workspace : ${argv[0]} (autorisees : ${Object.keys(WORKSPACE_COMMANDS).join(', ')}).`);
+      }
+      if (argv.some((a) => a.includes('\0'))) throw new Error('Argument invalide.');
+      const workspace = getWorkspaceDir();
+      await ensureWorkspaceDir();
+      const tmpDir = path.join(workspace, '.tmp');
+      await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
+      const run = await runConfined(binary, argv.slice(1), {
+        cwd: workspace,
+        timeoutMs: Math.min((timeoutSeconds || 30) * 1000, EXEC_TIMEOUT_MAX_MS),
+        maxOutputBytes: EXEC_OUTPUT_MAX_BYTES,
+        env: { HOME: workspace, TMPDIR: tmpDir }
+      });
+      return formatRunResult(run);
+    }));
+  }
 
   if (CHAT_APPROVAL_ENABLED) {
     server.registerTool('approve_pending_change', {

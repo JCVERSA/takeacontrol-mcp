@@ -14,6 +14,15 @@
   dans la conversation vers le même approbateur local (revalidation,
   sauvegarde, journal). Le terminal reste la voie recommandée pour les
   changements sensibles ; en mode systemd le chat refuse explicitement.
+- Workspace dédié de l'agent hors dépôt (`claude-workspace` en
+  superviseur, `/var/lib/nebula-vps-mcp/workspace` en systemd,
+  `MCP_WORKSPACE_DIR`) : page fichiers sur `/workspace` (dépôt et
+  téléchargement authentifiés, ZIP/binaires inclus, confinés au
+  workspace), lecture de ZIP en mémoire sans extraction
+  (`list_zip_archive` / `read_zip_entry`, bornes strictes), et — opt-in
+  `MCP_WORKSPACE_EXEC=1` — écriture/suppression directes et exécution de
+  scripts/commandes bornées dans ce seul dossier (délai, sortie plafonnée,
+  même utilisateur que le serveur : voir SECURITY.md).
 - Installation en une ligne (`scripts/install.sh`, `curl … | sh`) idempotente,
   pour VPS systemd comme pour conteneur/sandbox : installe Node 22 si besoin,
   clone en fast-forward, dépendances à heap plafonné, crée la commande `tcm`.
