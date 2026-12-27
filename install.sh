@@ -41,7 +41,7 @@ install -d -o nebula-mcp -g nebula-mcp -m 0700 "$STATE_DIR/approvals"
 install -d -o root -g root -m 0700 "$STATE_DIR/backups" "$STATE_DIR/approvals/processed"
 
 # Copier les sources sans ecraser la configuration locale existante.
-cp -a "$ROOT_DIR/package.json" "$ROOT_DIR/src" "$APP_DIR/"
+cp -a "$ROOT_DIR/package.json" "$ROOT_DIR/package-lock.json" "$ROOT_DIR/src" "$APP_DIR/"
 chown -R root:nebula-mcp "$APP_DIR"
 find "$APP_DIR" -type d -exec chmod 0750 {} \;
 find "$APP_DIR" -type f -exec chmod 0640 {} \;
@@ -70,7 +70,7 @@ else
 fi
 
 cd "$APP_DIR"
-npm install --omit=dev --no-audit --no-fund
+npm ci --omit=dev --no-audit --no-fund --ignore-scripts
 
 install -o root -g root -m 0755 "$ROOT_DIR/scripts/nebula-mcp-systemctl" /usr/local/sbin/nebula-mcp-systemctl
 install -o root -g root -m 0755 "$ROOT_DIR/scripts/nebula-mcp-approve" /usr/local/bin/nebula-mcp-approve

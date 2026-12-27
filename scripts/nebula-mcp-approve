@@ -18,6 +18,12 @@ MAX_BYTES = 262144
 BLOCKED = {'.env', '.env.local', '.env.production', '.npmrc', '.pypirc', 'id_rsa', 'id_ed25519', 'authorized_keys', 'known_hosts', 'credentials.json', 'service-account.json'}
 
 
+def is_sensitive_name(name):
+    # Parité avec isEnvFile() dans src/security.js : `.env.*`, `*.env`, `.envrc`.
+    n = name.lower()
+    return n in BLOCKED or n == '.envrc' or n.startswith('.env.') or n.endswith('.env')
+
+
 def die(message, code=2):
     print(f'Erreur: {message}', file=sys.stderr)
     raise SystemExit(code)
@@ -40,7 +46,7 @@ def validate_target(raw, must_exist):
     if not p.is_absolute():
         die('le chemin doit etre absolu')
     lexical = pathlib.Path(os.path.abspath(p))
-    if lexical.name.lower() in BLOCKED or lexical.suffix.lower() in {'.pem', '.key', '.p12', '.pfx'}:
+    if is_sensitive_name(lexical.name) or lexical.suffix.lower() in {'.pem', '.key', '.p12', '.pfx'}:
         die('chemin sensible refuse')
     if any(part.lower() in {'.ssh', '.gnupg', '.aws', 'secrets'} for part in lexical.parts):
         die('repertoire sensible refuse')

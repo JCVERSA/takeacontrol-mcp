@@ -14,10 +14,16 @@ export function isInside(root, candidate) {
   return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
 }
 
+// Fichiers d'environnement : `.env`, `.env.*` (staging, production, example…),
+// `*.env` et `.envrc` (direnv). Doit rester en parité avec scripts/nebula-mcp-approve.
+function isEnvFile(base) {
+  return base === '.envrc' || base.startsWith('.env.') || base.endsWith('.env');
+}
+
 export function isSensitivePath(candidate) {
   const normalized = candidate.replaceAll('\\', '/').toLowerCase();
   const base = path.basename(normalized);
-  return BLOCKED_NAMES.has(base) || BLOCKED_SUFFIXES.some((suffix) => base.endsWith(suffix)) ||
+  return BLOCKED_NAMES.has(base) || isEnvFile(base) || BLOCKED_SUFFIXES.some((suffix) => base.endsWith(suffix)) ||
     BLOCKED_PARTS.some((part) => normalized.includes(part));
 }
 

@@ -19,6 +19,15 @@ test('isSensitivePath rejects common secrets and allows ordinary source files', 
   assert.equal(isSensitivePath('/srv/app/src/index.js'), false);
 });
 
+test('isSensitivePath blocks env-file variants but not look-alike source names', () => {
+  assert.equal(isSensitivePath('/srv/app/.env.staging'), true);
+  assert.equal(isSensitivePath('/srv/app/.env.example'), true);
+  assert.equal(isSensitivePath('/srv/app/.envrc'), true);
+  assert.equal(isSensitivePath('/srv/app/prod.env'), true);
+  assert.equal(isSensitivePath('/srv/app/ENVIRONMENTS.md'), false);
+  assert.equal(isSensitivePath('/srv/app/environment.js'), false);
+});
+
 test('resolveAllowedPath confines access to configured roots and blocks symlink escapes', async (t) => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'nebula-mcp-test-'));
   const root = path.join(temp, 'allowed');
@@ -42,4 +51,6 @@ test('resolveAllowedPath confines access to configured roots and blocks symlink 
   await assert.rejects(resolveAllowedPath(path.join(outside, 'secret.txt')));
   await fs.symlink(outside, path.join(root, 'escape'));
   await assert.rejects(resolveAllowedPath(path.join(root, 'escape', 'secret.txt')));
+  await fs.writeFile(path.join(root, '.env.staging'), 'SECRET=1');
+  await assert.rejects(resolveAllowedPath(path.join(root, '.env.staging')));
 });
