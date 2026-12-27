@@ -31,6 +31,9 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- Verrous imbriqués du manager (update → start, watchdog → start) : tous
+  les verrous pris sont libérés à la sortie, plus de verrou orphelin qui
+  bloquait l'`update` suivant pendant jusqu'à 15 minutes.
 - Le superviseur recharge le `.env` à chaque relance du serveur et
   `tcm start` converge : si un superviseur tourne mais que le serveur est
   injoignable (crash-loop, config corrigée entre-temps), il est redémarré

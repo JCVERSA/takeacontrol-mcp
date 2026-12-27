@@ -209,11 +209,17 @@ lock_acquire() { # $1=nom $2=périmé_min
   fi
   mkdir "${dir}" 2>/dev/null || return 1
   echo "$$" > "${dir}/pid"; date -Is > "${dir}/since"
-  LOCK_HELD="${dir}"
+  # Liste (pas une variable unique) : les verrous peuvent s'imbriquer
+  # (update -> start, watchdog -> start) et doivent tous être libérés.
+  LOCK_HELD="${LOCK_HELD} ${dir}"
   trap 'lock_release' EXIT
   return 0
 }
-lock_release() { [ -n "${LOCK_HELD}" ] && rm -rf "${LOCK_HELD}"; LOCK_HELD=""; }
+lock_release() {
+  local d
+  for d in ${LOCK_HELD}; do rm -rf "${d}"; done
+  LOCK_HELD=""
+}
 update_lock_held() {
   local dir="${LOCKS_DIR}/tcm-update.lock" age
   [ -d "${dir}" ] || return 1
