@@ -842,6 +842,105 @@ cmd_version() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Approbations : raccourci terminal vers nebula-mcp-approve
+# (même script, même confirmation tapée APPLIQUER <ID> — l'approbation reste
+# hors MCP, dans ce terminal ; on supprime juste la recherche manuelle d'ID).
+# ---------------------------------------------------------------------------
+run_approve_script() {
+  if [ "${MODE}" = "systemd" ]; then
+    sudo nebula-mcp-approve "$@"
+  else
+    python3 "${APP_DIR}/scripts/nebula-mcp-approve" "$@"
+  fi
+}
+
+# Charge la liste des demandes en attente (PENDING_LIST) et leurs IDs
+# (PENDING_IDS, dans l'ordre d'affichage du script). Retourne 1 si aucune.
+pending_ids() {
+  PENDING_LIST="$(run_approve_script list)" || die "Lecture des demandes en attente impossible (voir ci-dessus)."
+  PENDING_IDS=()
+  local line id
+  while IFS= read -r line; do
+    [ -n "${line}" ] || continue
+    id="${line%% *}"
+    case "${id}" in *[!0-9a-f-]*) continue ;; esac
+    [ "${#id}" -eq 36 ] || continue
+    PENDING_IDS+=("${id}")
+  done <<< "${PENDING_LIST}"
+  [ "${#PENDING_IDS[@]}" -gt 0 ]
+}
+
+print_pending() {
+  local n=0 line id
+  while IFS= read -r line; do
+    [ -n "${line}" ] || continue
+    id="${line%% *}"
+    case "${id}" in *[!0-9a-f-]*) continue ;; esac
+    [ "${#id}" -eq 36 ] || continue
+    n=$((n + 1))
+    printf '  %s) %s\n' "${n}" "${line}"
+  done <<< "${PENDING_LIST}"
+}
+
+# $1 = cible (vide | numero | ID complet) ; met RESOLVED_ID, retourne 0.
+# Demande unique + cible vide = sélection automatique (cas courant).
+# Retourne 3 si cible = list (l'appelant affiche alors la liste).
+choose_pending_id() {
+  local target="${1:-}" choice
+  [ "${target}" = "list" ] && return 3
+  case "${target}" in
+    "")
+      if [ "${#PENDING_IDS[@]}" -eq 1 ]; then
+        RESOLVED_ID="${PENDING_IDS[0]}"
+        return 0
+      fi
+      print_pending
+      printf 'Numero de la demande : '
+      read -r choice || return 1
+      ;;
+    *[!0-9]*)
+      RESOLVED_ID="${target}"
+      return 0
+      ;;
+    *)
+      choice="${target}"
+      ;;
+  esac
+  case "${choice}" in
+    ''|*[!0-9]*) die "Choix invalide." ;;
+  esac
+  choice=$((10#${choice}))
+  if [ "${choice}" -lt 1 ] || [ "${choice}" -gt "${#PENDING_IDS[@]}" ]; then
+    die "Numero hors liste (1..${#PENDING_IDS[@]})."
+  fi
+  RESOLVED_ID="${PENDING_IDS[$((choice - 1))]}"
+  return 0
+}
+
+cmd_approve() {
+  local target="${1:-}" rc
+  if ! pending_ids; then info "Aucune demande en attente."; return 0; fi
+  choose_pending_id "${target}"; rc=$?
+  [ "${rc}" -eq 3 ] && { print_pending; return 0; }
+  [ "${rc}" -eq 0 ] || return "${rc}"
+  run_approve_script approve "${RESOLVED_ID}"
+}
+
+cmd_reject() {
+  local target="${1:-}" rc answer
+  if ! pending_ids; then info "Aucune demande en attente."; return 0; fi
+  choose_pending_id "${target}"; rc=$?
+  [ "${rc}" -eq 3 ] && { print_pending; return 0; }
+  [ "${rc}" -eq 0 ] || return "${rc}"
+  printf 'Rejeter la demande %s ? [o/N] ' "${RESOLVED_ID}"
+  read -r answer || return 1
+  case "${answer}" in
+    o|O) run_approve_script reject "${RESOLVED_ID}" ;;
+    *) info "Rejet annule : rien n'a ete modifie." ;;
+  esac
+}
+
 cmd_help() {
   local self; self="$(basename "$0")"
   cat <<EOF
@@ -862,6 +961,8 @@ ${C_BOLD}Cycle de vie${C_RESET}
    ${C_BOLD}env list|get|set|unset${C_RESET}  Lecture/écriture non interactive (get masque les secrets sans --reveal)
    ${C_BOLD}doctor${C_RESET}     Diagnostic complet (node, clé, hôte, RAM/OOM, heap active, disque, tunnel…)
    ${C_BOLD}clean${C_RESET}      Purge demandes expirées (>24h), verrous périmés, temporaires
+   ${C_BOLD}approve${C_RESET} [ID|n°]  Approuve une demande en attente (auto si unique ; diff + confirmation tapée « APPLIQUER <ID> »)
+   ${C_BOLD}reject${C_RESET} [ID|n°]   Rejette une demande en attente (confirmation o/N)
    ${C_BOLD}watchdog${C_RESET}   Relance si arrêté (pour cron * * * * *) — verrou anti-double-démarrage
    ${C_BOLD}version${C_RESET}    Version (commit + branche du clone)
 
@@ -892,6 +993,8 @@ case "${1:-}" in
   env) shift; cmd_env "$@" ;;
   doctor) shift; cmd_doctor "$@" ;;
   clean) shift; cmd_clean "$@" ;;
+  approve) shift; cmd_approve "$@" ;;
+  reject) shift; cmd_reject "$@" ;;
   watchdog) cmd_watchdog ;;
   version) cmd_version ;;
   _supervise) cmd__supervise ;;

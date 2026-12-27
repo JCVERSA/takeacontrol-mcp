@@ -117,7 +117,7 @@ sudo nebula-mcp-approve approve ID_DE_LA_DEMANDE   # tape exactement : APPLIQUER
 sudo nebula-mcp-approve reject ID_DE_LA_DEMANDE    # pour rejeter
 ```
 
-En mode superviseur/conteneur (sandbox), pas de root ni de `/var/lib/...` : depuis la racine du clone, `./scripts/nebula-mcp-approve list` (mêmes sous-commandes) lit les demandes dans `data/approvals` et les sauvegardes dans `data/backups`, avec la même confirmation tapée.
+En mode superviseur/conteneur (sandbox), pas de root ni de `/var/lib/...` : depuis la racine du clone, `./scripts/nebula-mcp-approve list` (mêmes sous-commandes) lit les demandes dans `data/approvals` et les sauvegardes dans `data/backups`, avec la même confirmation tapée. Raccourci équivalent dans les deux modes : `tcm approve` (une seule demande en attente = sélection automatique, sinon choix par numéro) et `tcm reject` — le diff et la confirmation tapée `APPLIQUER <ID>` restent affichés par le même script, toujours depuis ton terminal, jamais depuis Claude.
 
 Les versions précédentes sont sauvegardées dans le dossier de backups de l'état du service ; chaque décision est journalisée dans `/var/log/nebula-vps-mcp-approvals.log` (mode systemd).
 
@@ -169,6 +169,8 @@ Commandes quotidiennes du manager :
 | `tcm doctor` | Diagnostic complet (Node, clé, hôte, RAM/OOM, heap active…) |
 | `tcm clean` | Purge demandes expirées, verrous périmés, temporaires |
 | `tcm watchdog` | Relance si arrêté — pour cron (`* * * * * …/tcm watchdog`) |
+| `tcm approve [ID\|n°]` | Approuve une demande en attente depuis le terminal (sélection auto si une seule ; diff + confirmation tapée) |
+| `tcm reject [ID\|n°]` | Rejette une demande en attente (confirmation `o/N`) |
 
 ### Troubleshoot
 

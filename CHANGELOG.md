@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Added
+- Raccourcis terminaux `tcm approve` / `tcm reject` : sélection d'une
+  demande en attente par numéro ou ID (automatique si une seule), puis le
+  même script `nebula-mcp-approve` avec diff et confirmation tapée
+  `APPLIQUER <ID>`. L'approbation reste hors MCP, dans le terminal de
+  l'opérateur — seule la recherche manuelle de l'ID disparaît.
 - Installation en une ligne (`scripts/install.sh`, `curl … | sh`) idempotente,
   pour VPS systemd comme pour conteneur/sandbox : installe Node 22 si besoin,
   clone en fast-forward, dépendances à heap plafonné, crée la commande `tcm`.

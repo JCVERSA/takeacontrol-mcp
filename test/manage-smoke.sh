@@ -111,6 +111,19 @@ bash ./manage.sh start > "${TMP}/start2.log" 2>&1 || { cat "${TMP}/start2.log"; 
 CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${PORT}/health")"
 [ "${CODE}" = "200" ] || fail "health inattendu après start convergent: ${CODE}"
 
+echo "== tcm approve/reject (raccourci terminal, une seule demande) =="
+mkdir -p "${APP}/smoke-root" "${APP}/data/approvals" || fail "préparation smoke approve impossible"
+printf '%s\n' "${APP}/smoke-root" >> "${APP}/data/allowed-paths"
+REQ_ID="11111111-2222-3333-4444-555555555555"
+REQ_EXP=$(( $(date +%s) * 1000 + 3600000 ))
+printf '{"id":"%s","operation":"write","path":"%s/smoke.txt","reason":"smoke approve","content":"x","expiresAt":%s}' "${REQ_ID}" "${APP}/smoke-root" "${REQ_EXP}" > "${APP}/data/approvals/${REQ_ID}.json"
+bash ./manage.sh approve list 2>/dev/null | grep -q "${REQ_ID}" || fail "tcm approve list ne montre pas la demande factice"
+SMOKE_OUT="$(bash ./manage.sh approve </dev/null 2>&1)" || true
+printf '%s' "${SMOKE_OUT}" | grep -q "validation interactive obligatoire" || fail "tcm approve auto n'atteint pas la confirmation interactive du script"
+printf 'o\n' | bash ./manage.sh reject >/dev/null 2>&1 || fail "tcm reject a échoué"
+[ -f "${APP}/data/approvals/processed/${REQ_ID}.json" ] || fail "tcm reject n'a pas déplacé la demande en processed"
+rm -rf "${APP}/smoke-root"
+
 echo "== tcm stop =="
 bash ./manage.sh stop >/dev/null 2>&1 || fail "tcm stop a échoué"
 for _ in $(seq 1 10); do
