@@ -31,6 +31,9 @@
 - CI GitHub Actions (check, tests JS/Python) et tests des helpers root.
 
 ### Fixed
+- Les refus d'accès HTTP (host, origin, authentification, rate-limit) sont
+  journalisés avec la raison et les en-têtes host/origin reçus (jamais la
+  clé), pour diagnostiquer un connecteur refusé sans deviner.
 - Verrous du manager ancrés dans le clone (`.tcm-locks/`) plutôt que sur
   `$TMPDIR`, dont la valeur varie selon les plateformes (sandbox) et
   rendait les verrous introuvables ; un échec de création de verrou est

@@ -41,12 +41,18 @@ function authorized(req) {
   return supplied.length === expectedToken.length && timingSafeEqual(supplied, expectedToken);
 }
 
-function allowedHostAndOrigin(req) {
+function hostOriginRefusal(req) {
   const requestHost = String(req.headers.host || '').split(':')[0].toLowerCase();
-  if (requestHost !== publicHost) return false;
+  if (requestHost !== publicHost) return 'host';
   const origin = req.headers.origin;
-  if (origin === undefined) return true;
-  return new Set([`https://${publicHost}`, 'https://claude.ai', 'https://www.claude.ai', 'https://claude.com']).has(origin);
+  if (origin === undefined) return null;
+  return new Set([`https://${publicHost}`, 'https://claude.ai', 'https://www.claude.ai', 'https://claude.com']).has(origin) ? null : 'origin';
+}
+
+// Diagnostic des refus (visible dans tcm logs / journal) : host et origin
+// reçus sont journalisés, jamais la clé ni l'en-tête Authorization.
+function logRefusal(req, reason) {
+  console.error(`[refus] ${reason} host=${String(req.headers.host || '-')} origin=${String(req.headers.origin || '-')}`);
 }
 
 function withinRateLimit() {
@@ -64,11 +70,19 @@ const httpServer = createServer((req, res) => {
     return send(res, 200, { status: 'ok', service: 'nebula-vps-mcp' });
   }
   if (url.pathname !== mcpPath) return send(res, 404, { error: 'Not found' });
-  if (!allowedHostAndOrigin(req)) return send(res, 403, { error: 'Host or Origin refused' });
+  const refusal = hostOriginRefusal(req);
+  if (refusal) {
+    logRefusal(req, refusal === 'host' ? `host refuse (attendu: ${publicHost})` : 'origin refusee');
+    return send(res, 403, { error: 'Host or Origin refused' });
+  }
   if (!authorized(req)) {
+    logRefusal(req, 'authentification invalide ou absente');
     return send(res, 401, { error: 'Unauthorized' }, { 'www-authenticate': 'Bearer realm="Nebula VPS MCP"' });
   }
-  if (!withinRateLimit()) return send(res, 429, { error: 'Rate limit exceeded' }, { 'retry-after': '60' });
+  if (!withinRateLimit()) {
+    logRefusal(req, 'rate-limit depasse');
+    return send(res, 429, { error: 'Rate limit exceeded' }, { 'retry-after': '60' });
+  }
 
   void mcpHandler(req, res).catch((error) => {
     console.error('[mcp] request failed:', error instanceof Error ? error.message : 'unknown error');
